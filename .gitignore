@@ -26,3 +26,12 @@ image/
 
 # 公式アプリのシナリオ参照スクショ（個人用参照・著作権物なので公開リポジトリに含めない）
 photo/
+# Codex: 個人用の指示書・作業メモを公開しない
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+KICKOFF.md
+MEMORY.md
+PROGRESS.md
+_memory/
+.claude/
