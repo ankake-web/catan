@@ -15,6 +15,31 @@ function svgEl(): SVGSVGElement {
   return document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 }
 
+it('港の札から、その港を使える2つの交差点だけに線を引く', () => {
+  const state = createInitialGameState(SPECS, 'fixed', ['player1', 'player2'], createRng(1));
+  const svg = svgEl();
+  renderBoard(svg, state, {});
+  const harbors = svg.querySelectorAll('.harbor');
+  expect(harbors).toHaveLength(state.harbors.length);
+
+  state.harbors.forEach((harbor, index) => {
+    const rendered = harbors[index]!;
+    const line = rendered.querySelector('.harbor-connection:not(.harbor-connection-outline)')!;
+    const [first, center, last] = line.getAttribute('points')!.split(' ');
+    const dots = [...rendered.querySelectorAll('.harbor-dot')];
+    expect(dots.map(dot => `${dot.getAttribute('cx')},${dot.getAttribute('cy')}`)).toEqual([first, last]);
+
+    const vertices = harbor.vertexIds.map(id =>
+      svg.querySelector(`[data-vertex-id="${id}"] .vertex-dot`)!);
+    expect(vertices.map(dot => `${dot.getAttribute('cx')},${dot.getAttribute('cy')}`)).toEqual([first, last]);
+
+    const badge = rendered.querySelector('.harbor-badge')!;
+    const [cx, cy] = center!.split(',').map(Number);
+    expect(Number(badge.getAttribute('x')) + Number(badge.getAttribute('width')) / 2).toBeCloseTo(cx!);
+    expect(Number(badge.getAttribute('y')) + Number(badge.getAttribute('height')) / 2).toBeCloseTo(cy!);
+  });
+});
+
 describe('盤面描画（jsdom）: 海賊マーカー', () => {
   it('piratePosition の海タイルに海賊船フィギュア画像を描く', () => {
     const s: GameState = createInitialGameState(SPECS, 'fixed', ['player1', 'player2'], createRng(1), 'seafarers_newshores');

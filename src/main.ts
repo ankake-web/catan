@@ -1167,7 +1167,6 @@ function redraw(skipBoard = false): void {
     updateGameNav();
     updatePlaceConfirmBar();
     updateZoomControls();
-    updateLandscapeSheet();
     updateBeginnerHint();
     return;
   }
@@ -1190,134 +1189,7 @@ function redraw(skipBoard = false): void {
   updateZoomControls();
   // CPUが責任を持つ場面ならフリーズ対策ウォッチドッグを再武装
   armCpuWatchdog();
-  updateLandscapeSheet();
   updateBeginnerHint();
-}
-
-// ============================================================
-// 横持ちスマホ: 操作パネルをボトムシート化（collapsed/expanded）
-// ============================================================
-
-// ユーザーが手動で開いた状態。交易依頼/捨て札中は強制で開く（mustAct）。
-// ボトムシートの開閉。null = ユーザーがまだ触っていない＝向きごとの既定に従う。
-// 縦持ちスマホは「盤面と操作を同時に見せる」のが目的なので既定は開（建設モードに入ると
-// setBuildMode が自動で畳んで盤面全体を見せる）。横持ちは盤面が主役なので既定は閉。
-let landscapeSheetUserOpen: boolean | null = null;
-
-/** 向きに応じたシートの既定開閉。縦持ちのタッチ端末だけ既定で開く。 */
-function defaultSheetOpen(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    && window.matchMedia('(orientation: portrait) and (pointer: coarse)').matches;
-}
-let sheetHandleEl: HTMLButtonElement | null = null;
-
-// 横持ちの操作対象プレイヤー（LAN=自分、ローカル=人間）。
-function viewerForStatus(): PlayerId | null {
-  if (netMode) return viewerPlayerId;
-  return state.playerOrder.find(p => state.players[p]?.type === 'human') ?? null;
-}
-
-// ボトムシートのハンドルに出す短いステータス。alert=見逃すと困る（交易/捨て札）。
-function computeSheetStatus(): { text: string; alert: boolean } {
-  if (!state) return { text: '', alert: false };
-  const viewer = viewerForStatus();
-  const cur = state.playerOrder[state.currentPlayerIndex];
-  const tr = state.pendingTrade;
-  if (viewer && tr && tr.targetPlayerIds.includes(viewer) && !tr.responses[viewer]
-      && (tr.state === 'TRADE_OFFER' || tr.state === 'TRADE_RESPONSE')) {
-    return { text: '交易依頼！', alert: true };
-  }
-  if (viewer && state.phase === 'MAIN' && state.turnPhase === 'DISCARD') {
-    const h = state.players[viewer]?.hand;
-    const total = h ? RESOURCE_TYPES.reduce((s, r) => s + h[r], 0) : 0;
-    if (total >= 8 && !(state.discardedThisRound ?? []).includes(viewer)) {
-      return { text: '捨て札！', alert: true };
-    }
-  }
-  // 航海者: 自分が金タイル産出の選択待ちなら案内（手番でなくても出す）。
-  if (viewer && state.phase === 'MAIN' && state.turnPhase === 'GOLD'
-      && ((state.pendingGoldChoice ?? {})[viewer] ?? 0) > 0) {
-    // T&B イベント（豊作の年など）でも GOLD を流用しているため文言を出し分ける。
-    return { text: state.droughtAid?.pending.includes(viewer) ? '補給の資源を選択！'
-      : state.tbPendingEventNumber != null ? '資源を選択！' : '金を選択！', alert: true };
-  }
-  // 交易と蛮族イベント: 自分が選択待ちなら案内（手番でなくても出す）。
-  if (viewer && state.phase === 'MAIN') {
-    if (state.turnPhase === 'EVENT_GIVE' && (state.tbPendingEventGive ?? {})[viewer])
-      return { text: '左隣へ渡す資源を選択！', alert: true };
-    if (state.turnPhase === 'EVENT_HELPFUL' && (state.tbPendingEventHelpful ?? []).includes(viewer))
-      return { text: '渡す相手と資源を選択！', alert: true };
-    if (state.turnPhase === 'EVENT_STEAL' && state.tbPendingEventSteal?.playerId === viewer)
-      return { text: '奪う相手を選択！', alert: true };
-    if (state.turnPhase === 'EVENT_DAMAGE' && (state.tbPendingEventDamage ?? []).includes(viewer))
-      return { text: '損傷させる自分の道をタップ', alert: true };
-  }
-  if (viewer && cur === viewer) {
-    if (state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD') {
-      if (state.setupSubPhase === 'PLACE_ROAD') {
-        // 航海者: 海岸の開拓地なら道の代わりに船を置ける → その場合は選択を促す。
-        const canShip = Object.keys(state.edges).some(eid => canBuildShip(state, cur, eid));
-        return { text: canShip ? '道 か 船 を配置（海岸はどちらでもOK）' : '道を配置', alert: false };
-      }
-      return { text: '開拓地を配置', alert: false };
-    }
-    if (state.turnPhase === 'PRE_ROLL') return { text: state.tbEventCards ? 'イベントカードをめくる' : 'ダイス', alert: false };
-    if (state.turnPhase === 'ROBBER')   return { text: '盗賊を移動するタイルをタップ', alert: true };
-    if (state.turnPhase === 'CITY_DOWNGRADE') return { text: '格下げする自分の都市をタップ', alert: true };
-    if (state.turnPhase === 'PROGRESS_DISCARD') return { text: '進歩カードが5枚 — 捨てる1枚を選択', alert: true };
-    if (state.turnPhase === 'TRADE_BUILD') {
-      if (buildMode === 'road')       return { text: '道を配置', alert: false };
-      if (buildMode === 'ship')       return { text: '船を配置', alert: false };
-      if (buildMode === 'moveShip')   return { text: moveShipFrom ? '移動先をタップ' : '動かす船を選択', alert: false };
-      if (buildMode === 'moveKnight') return { text: moveKnightFrom ? '移動先をタップ' : '動かす騎士を選択', alert: false };
-      if (buildMode === 'chaseRobber') return { text: '追い払う騎士を選択', alert: false };
-      if (buildMode === 'buildKnight') return { text: '騎士を置く頂点をタップ', alert: false };
-      if (buildMode === 'activateKnight') return { text: '起動する騎士をタップ', alert: false };
-      if (buildMode === 'upgradeKnight') return { text: '昇格する騎士をタップ', alert: false };
-      if (buildMode === 'placeMerchant') return { text: '商人を置く資源タイルをタップ', alert: true };
-      if (buildMode === 'inventorSwap') return { text: inventorFirstTile ? '入れ替え先のタイルをタップ' : '入れ替える1つ目のタイルをタップ', alert: true };
-      if (buildMode === 'placeBishop') return { text: '盗賊を置くタイルをタップ', alert: true };
-      if (buildMode === 'selectDiplomatRoad') return { text: '撤去する道をタップ（自分の道は建て直し可）', alert: true };
-      if (buildMode === 'selectDeserterKnight') return { text: deserterRemoveVid ? '得た騎士を置く頂点をタップ' : '消す相手の騎士をタップ', alert: true };
-      if (buildMode === 'selectMedicineSettlement') return { text: '都市にする開拓地をタップ', alert: true };
-      if (buildMode === 'selectMetropolis') return { text: 'メトロポリスにする都市をタップ', alert: true };
-      if (buildMode === 'selectSmithKnight') return { text: smithFirstKnight ? '昇格する2体目の騎士をタップ' : '昇格する騎士をタップ（最大2体）', alert: true };
-      if (buildMode === 'selectEngineerCity') return { text: '城壁を建てる都市をタップ', alert: true };
-      if (buildMode === 'selectWallCity') return { text: '城壁を建てる都市をタップ', alert: true };
-      if (buildMode === 'selectIntrigueKnight') return { text: '退去させる敵騎士をタップ', alert: true };
-      if (buildMode === 'settlement') return { text: '開拓地を配置', alert: false };
-      if (buildMode === 'city')       return { text: '都市を配置', alert: false };
-      return { text: '建設・交易', alert: false };
-    }
-  }
-  if (cur) {
-    const p = state.players[cur];
-    // CPU/人間を問わず控えめに「○○ の番」とだけ表示（CPUを強調しすぎない）。
-    return { text: `${p?.name ?? ''} の番`, alert: false };
-  }
-  return { text: '', alert: false };
-}
-
-// ハンドル更新＋開閉状態の反映（横持ち以外でも安全に呼べる：CSSが媒体で制御）。
-function updateLandscapeSheet(): void {
-  if (!sheetHandleEl) {
-    sheetHandleEl = document.createElement('button');
-    sheetHandleEl.id = 'ui-sheet-handle';
-    sheetHandleEl.type = 'button';
-    sheetHandleEl.addEventListener('click', () => {
-      landscapeSheetUserOpen = !(landscapeSheetUserOpen ?? defaultSheetOpen());
-      updateLandscapeSheet();
-    });
-    appDiv.appendChild(sheetHandleEl);
-  }
-  if (!state) return;
-  const st = computeSheetStatus();
-  // 交易/捨て札は自動展開。建設モード中は盤面をタップさせたいので自動収納。
-  const open = st.alert || ((landscapeSheetUserOpen ?? defaultSheetOpen()) && buildMode === 'idle');
-  document.body.classList.toggle('lsheet-open', open);
-  sheetHandleEl.classList.toggle('alert', st.alert);
-  const arrow = open ? '▼ 閉じる' : '▲ 操作';
-  sheetHandleEl.textContent = `${st.text}　${arrow}`;
 }
 
 // ============================================================
@@ -3181,6 +3053,27 @@ function maybeScrollToTradeOffer(prevState: GameState, newState: GameState): voi
   }
 }
 
+// 自分に選択が回った時だけ操作欄を表示範囲へ移す。選択中のスクロールはユーザーに任せる。
+function maybeScrollToCardChoice(before: GameState, after: GameState): void {
+  const me = selfPlayerId();
+  if (!me || !window.matchMedia('(pointer: coarse)').matches) return;
+  const needsChoice = (s: GameState): boolean => {
+    switch (s.turnPhase) {
+      case 'DISCARD': return findPendingDiscarder(s) === me;
+      case 'GOLD': return (s.pendingGoldChoice?.[me] ?? 0) > 0;
+      case 'PROGRESS_DISCARD': return s.pendingProgressDiscard?.includes(me) ?? false;
+      case 'EVENT_GIVE': return !!s.tbPendingEventGive?.[me];
+      case 'EVENT_HELPFUL': return s.tbPendingEventHelpful?.includes(me) ?? false;
+      case 'EVENT_STEAL': return s.tbPendingEventSteal?.playerId === me;
+      default: return false;
+    }
+  };
+  if (!needsChoice(after) || (before.turnPhase === after.turnPhase && needsChoice(before))) return;
+  uiDiv.querySelector('.action-buttons .modal-panel')?.scrollIntoView({
+    behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest',
+  });
+}
+
 // 盤面メッセージ（中央上に短く出す汎用トースト。交易申し込みなどの通知に使う）。
 // レイアウトは崩さない absolute 配置。約2.2秒で自動消滅。
 // 初心者モードの局面ガイド（助言バナー）を盤面下部に表示・更新する。
@@ -3622,6 +3515,7 @@ function runTransitionFx(
     triggerVpGainEffects(prevState, state);
     maybeYourTurnCue(prevState, state);
     maybeScrollToTradeOffer(prevState, state);
+    maybeScrollToCardChoice(prevState, state);
     maybeNoticeCityDowngrade(prevState, state);
     maybeNoticeRobberMove(prevState, state);
     announcePublicAction(prevState, state, action);
@@ -4094,12 +3988,8 @@ function dispatch(action: Action): void {
 
 function setBuildMode(mode: BuildMode): void {
   buildMode = mode;
-  // 建設モードに入ったらシートは畳み、盤面へ自動スクロール（操作対象を必ず見せる）。
-  // 解除('idle')に戻ったら向きごとの既定へ戻す（縦持ちは開＝盤面と操作を同時に見せる）。
-  // setBuildMode の呼び出し元は人間のUIボタンと dispatch の進歩カード/メトロポリス割込みのみ
-  // （CPUは通らない）なので人間操作時だけ働く。
-  if (mode !== 'idle') { landscapeSheetUserOpen = false; scrollToBoard(); }
-  else landscapeSheetUserOpen = null;
+  // 操作欄で建設を選んだら、配置先を選べるよう盤面へ戻す。
+  if (mode !== 'idle') scrollToBoard();
   // モード変更で仮置きプレビューは破棄（別の建設物を選び直したとみなす）。
   if (uiPhase.type === 'placePreview') uiPhase = { type: 'idle' };
   // 船移動モード以外へ移ったら選択中の移動元を解除。
@@ -4603,7 +4493,6 @@ function startLanGame(initial: GameState, viewerId: PlayerId, client: LanClient)
   state = initial;
   buildMode = 'idle';
   uiPhase = { type: 'idle' };
-  landscapeSheetUserOpen = null;   // 向きごとの既定に戻す
   diceAnimating = false;
   clearTransientFx();
   pendingNetStates = [];
@@ -5055,7 +4944,6 @@ function startGame(cfg: HomeConfig): void {
   state = initGameState(cfg);
   buildMode = 'idle';
   uiPhase = { type: 'idle' };
-  landscapeSheetUserOpen = null;   // 向きごとの既定に戻す
   diceAnimating = false;
   clearTransientFx();
   cpuPlayerTradeOfferedThisTurn = false;
@@ -5092,9 +4980,6 @@ function returnToHome(): void {
   boardViewport = { scale: 1, tx: 0, ty: 0 };
   diceAnimating = false;
   clearTransientFx();
-  // 横持ちボトムシートの状態をリセット
-  landscapeSheetUserOpen = null;   // 向きごとの既定に戻す
-  document.body.classList.remove('lsheet-open');
 
   // LAN対戦の後片付け（接続を閉じてローカルモードへ戻す）
   if (netMode || lanClient) {
