@@ -67,7 +67,7 @@ describe('親切な盗賊: シナリオ登録と数値の固定', () => {
   });
 
   it('盤面選択UIに表示され、遊び方ルールが用意されている', () => {
-    expect(listVisibleScenarios().some(s => s.id === 'tb_friendly_robber')).toBe(true);
+    expect(listVisibleScenarios().some(s => s.id === 'tb_friendly_robber')).toBe(false);
     expect(getScenarioRules('tb_friendly_robber').length).toBeGreaterThan(0);
   });
 

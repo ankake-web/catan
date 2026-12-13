@@ -26,6 +26,9 @@
   --radius: 12px;
   --shadow-card: 0 10px 28px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,238,206,0.06);
   --font: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Yu Gothic UI', 'Segoe UI', system-ui, -apple-system, 'Noto Sans JP', sans-serif;
+  /* 見出し・数字用の表示書体（index.html で Google Fonts を読み込み）。欧数字=Cinzel、和文=しっぽり明朝B1。
+     本文(--font)はそのまま。読み込み失敗時は端末の明朝→serif に落ちる。 */
+  --font-display: 'Cinzel', 'Shippori Mincho B1', 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', serif;
 }
 
 html { overscroll-behavior: none; }
@@ -34,7 +37,11 @@ body {
   background-attachment: fixed;
   font-family: var(--font);
   color: var(--text);
+  /* dvh = アドレスバーを除いた「実際に見えている高さ」。未対応環境は直前の vh にフォールバック。 */
   min-height: 100vh;
+  min-height: 100dvh;
+  /* ノッチ・ホームバーに UI が潜らないようにする（viewport-fit=cover 併用）。 */
+  padding-bottom: env(safe-area-inset-bottom);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -81,6 +88,7 @@ h1 {
      max-height で縦も抑え、操作パネルがスクロールなしで見えやすいようにする。 */
   max-width: 100%;
   max-height: 78vh;   /* 盤面を主役に。標準的な画面でほぼ最大(800×700)まで表示 */
+  max-height: 78dvh;  /* アドレスバーぶんを含めない実高さ基準（未対応環境は上の vh） */
   width: auto;
   height: auto;
   filter: drop-shadow(0 6px 22px rgba(0,0,0,0.55));
@@ -186,16 +194,32 @@ h1 {
     max-width: 216px;
     margin: 0;
     max-height: 46vh;
+    max-height: 46dvh;
     overflow-y: auto;
   }
   /* CPU γ(player4)=左上 / CPU α(player2)=右上 / P1=左下 / CPU β(player3)=右下 */
   #board-area.corner-panels .player-panel[data-pid="player4"] { grid-column: 1; grid-row: 1; justify-self: end;   align-self: start; }
   #board-area.corner-panels .player-panel[data-pid="player1"] { grid-column: 1; grid-row: 2; justify-self: end;   align-self: end; }
-  #board-area.corner-panels .player-panel[data-pid="player2"] { grid-column: 3; grid-row: 1; justify-self: start; align-self: start; }
+  /* 右上のパネルだけ、固定表示の ☰ メニュー（top:8・高さ約34px）を避けて下げる。
+     下げないと名前・得点にメニューが重なって読めない（横持ちでも同じ対処をしている）。 */
+  #board-area.corner-panels .player-panel[data-pid="player2"] { grid-column: 3; grid-row: 1; justify-self: start; align-self: start; margin-top: 48px; }
   #board-area.corner-panels .player-panel[data-pid="player3"] { grid-column: 3; grid-row: 2; justify-self: start; align-self: end; }
+  /* 5〜6人用拡張: 左右3枚ずつの3行にする。行は内容なり(auto)にして盤面が3行すべてをまたぐ
+     （1fr にすると3行目が盤面の下へ落ちて画面外に切れる）。 */
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) {
+    grid-template-rows: auto auto auto;
+    align-content: center;
+  }
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) > #board { grid-row: 1 / span 3; }
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) .player-panel[data-pid="player1"] { grid-row: 3; align-self: end; }
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) .player-panel[data-pid="player3"] { grid-row: 3; align-self: end; }
+  #board-area.corner-panels .player-panel[data-pid="player5"] { grid-column: 1; grid-row: 2; justify-self: end;   align-self: center; }
+  #board-area.corner-panels .player-panel[data-pid="player6"] { grid-column: 3; grid-row: 2; justify-self: start; align-self: center; }
+  /* 6人だと1枚あたりの縦幅を抑えないと3段が収まらない。 */
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) .player-panel { max-height: 30vh; max-height: 30dvh; }
 }
 
-/* ボトムシートのハンドルは既定で非表示（横持ちの media query 内でのみ表示）。
+/* ボトムシートのハンドルは既定で非表示（スマホ用 media query 内でのみ表示）。
    ※ media query より前に置く（後ろだと display:block を上書きしてしまう）。 */
 #ui-sheet-handle { display: none; }
 
@@ -203,7 +227,7 @@ h1 {
 @media (orientation: landscape) and (max-height: 600px) and (max-width: 1199.98px) {
   body { align-items: stretch; }
   #app { padding: 2px; gap: 2px; }
-  #board { max-height: 92vh; max-width: 100%; }
+  #board { max-height: 92vh; max-height: 92dvh; max-width: 100%; }
 
   #board-area.corner-panels {
     display: grid;
@@ -231,6 +255,7 @@ h1 {
     max-width: min(27vw, 186px);
     margin: 0;
     max-height: 38vh;
+    max-height: 38dvh;
     overflow-y: auto;
     font-size: 0.62rem;
     line-height: 1.25;
@@ -252,8 +277,32 @@ h1 {
   #board-area.corner-panels .player-panel[data-pid="player1"] { grid-column: 1; grid-row: 2; justify-self: end;   align-self: end; }
   #board-area.corner-panels .player-panel[data-pid="player2"] { grid-column: 3; grid-row: 1; justify-self: start; align-self: start; margin-top: 50px; }
   #board-area.corner-panels .player-panel[data-pid="player3"] { grid-column: 3; grid-row: 2; justify-self: start; align-self: end; }
+  /* 5〜6人用拡張: 左右3枚ずつの3行（横持ちスマホ）。盤面は3行すべてをまたぐ。 */
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) { grid-template-rows: auto auto auto; }
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) > #board { grid-row: 1 / span 3; }
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) .player-panel { max-height: 26vh; max-height: 26dvh; }
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) .player-panel[data-pid="player1"] { grid-row: 3; }
+  #board-area.corner-panels:has(.player-panel[data-pid="player5"]) .player-panel[data-pid="player3"] { grid-row: 3; }
+  #board-area.corner-panels .player-panel[data-pid="player5"] { grid-column: 1; grid-row: 2; justify-self: end;   align-self: center; }
+  #board-area.corner-panels .player-panel[data-pid="player6"] { grid-column: 3; grid-row: 2; justify-self: start; align-self: center; }
 
-  /* === 操作パネルをボトムシート化（collapsed/expanded） === */
+  /* 横持ちは四隅にフルパネルが出るので、シート内の重複表示は省く。 */
+  #ui .turn-order-bar, #ui .turn-titles { display: none; }
+  #ui > .player-panels { display: none; }
+
+  /* シート展開中は body 側に下方向のスクロール余地を確保し、
+     盤面を上へスクロールしてシート裏を覗けるようにする（内部スクロール依存を減らす）。 */
+  body.lsheet-open #app { padding-bottom: 58vh; padding-bottom: 58dvh; }
+  body.lsheet-open { scroll-padding-bottom: 58vh; scroll-padding-bottom: 58dvh; }
+}
+
+/* ---- 操作パネルのボトムシート（横持ち／縦持ちのスマホで共用） ----
+   縦持ちは「盤面 約314px ＋ 操作パネル 約487px」が可視域(約650px)に収まらず、
+   建設のたびに上下スクロールが必要だった。横持ち用に作ったこのシートを
+   縦持ちにもそのまま適用して、盤面と操作を同時に見えるようにする。
+   ※ 開閉は main.ts の updateLandscapeSheet()（body.lsheet-open）が担当。向きに依存しない。 */
+@media (orientation: landscape) and (max-height: 600px) and (max-width: 1199.98px),
+       (orientation: portrait) and (pointer: coarse) {
   #ui-sheet-handle {
     display: block;
     position: fixed;
@@ -305,14 +354,13 @@ h1 {
   }
   body.lsheet-open #ui {
     max-height: 56vh;                 /* expanded: 盤面を覆いすぎない上限 */
+    max-height: 56dvh;
     overflow-y: auto;
     opacity: 1;
     pointer-events: auto;
     padding: 8px;
   }
   #ui > .turn-panel { padding: 6px 8px; min-width: 0; max-width: none; flex: 0 0 auto; }
-  #ui .turn-order-bar, #ui .turn-titles { display: none; }
-  #ui > .player-panels { display: none; } /* 四隅にあるので #ui 側には出さない */
 
   /* 操作パネル内の余白・間隔を詰めて内部スクロールを減らす */
   #ui .turn-info-row, #ui .turn-phase-text, #ui .dice-result { margin: 1px 0; }
@@ -327,11 +375,32 @@ h1 {
   #ui .modal-res-info { font-size: 0.7rem; }
   #ui .trade-target-row { gap: 4px; }
   #ui .trade-response-btns { gap: 6px; }
+}
 
-  /* シート展開中は body 側に下方向のスクロール余地を確保し、
-     盤面を上へスクロールしてシート裏を覗けるようにする（内部スクロール依存を減らす）。 */
-  body.lsheet-open #app { padding-bottom: 58vh; }
-  body.lsheet-open { scroll-padding-bottom: 58vh; }
+/* ---- 縦持ちスマホ向けのシート調整（横持ちとの差分だけ） ----
+   縦は横幅に余裕があるのでハンドル・シートを広く取り、ホームバー(safe-area)を避ける。
+   四隅フルパネルが出ないレイアウトなので、プレイヤーパネルはシート内に残す。 */
+@media (orientation: portrait) and (pointer: coarse) {
+  /* ハンドルは毎ターン押す主要ボタン。44px 以上を確保する。 */
+  #ui-sheet-handle {
+    width: min(94vw, 520px);
+    bottom: max(4px, env(safe-area-inset-bottom));
+    min-height: 46px;
+    padding: 10px 14px;
+    font-size: 0.92rem;
+  }
+  #ui {
+    width: min(96vw, 560px);
+    max-width: 560px;
+    bottom: calc(54px + env(safe-area-inset-bottom));
+  }
+  body.lsheet-open #ui { max-height: 54vh; max-height: 54dvh; }
+  /* 縦持ちは盤面下に回り込むレイアウト＝四隅フルパネルが無いので、シート内で見せる。 */
+  #ui > .player-panels { display: flex; }
+  /* ハンドルの下に盤面が潜らないよう、固定シートぶんの余白を確保する。 */
+  #app { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
+  /* 盤面はハンドル・メニューを避けた高さに収める（縦持ちは横幅が先に効くので通常は無影響）。 */
+  #board { max-height: calc(100vh - 130px); max-height: calc(100dvh - 130px); }
 }
 
 /* ---- タイル ---- */
@@ -394,12 +463,24 @@ html.reduce-motion .hex-tile.producing { animation: none; filter: brightness(1.5
   text-anchor: middle; dominant-baseline: central;
 }
 
+/* ---- 島の土台（海岸線）: 陸ヘックスを膨らませた砂色をぼかして敷く（board.ts が生成） ----
+   ぼかしと透明度は親グループ .island に1回だけ掛ける。ポリゴン1枚ごとに filter を掛けると
+   陸ヘックスの枚数ぶん（基本19・航海者は最大37）フィルタが走って重いうえ、
+   隣り合うヘックスの重なりが濃く出て島の内部に継ぎ目が見えてしまうため。 */
+.island { pointer-events: none; filter: blur(4px); opacity: 0.9; }
+.island-base { fill: #d9c79c; stroke: none; }
+.sea-shade { pointer-events: none; }
+
 /* ---- 数字トークン ---- */
 .token-circle {
-  fill: #f5e8c0;
+  /* 放射グラデ（board.ts の defs #token-grad）。参照できない場所では無地の羊皮紙色。 */
+  fill: url(#token-grad) #f5e8c0;
   stroke: #8b6914;
   stroke-width: 1.5;
+  filter: drop-shadow(0 1.5px 1.5px rgba(0,0,0,0.45));
 }
+/* 6/8 は赤リングで強調 */
+.token-circle.red { stroke: #c63a2a; stroke-width: 2.4; }
 /* 大カタン: 抜けている数値トークン（未出現の小島）。灰色＋破線で「?」＝まだ産出しない印。 */
 .token-circle.token-pending {
   fill: #d6d2c4;
@@ -413,6 +494,7 @@ html.reduce-motion .hex-tile.producing { animation: none; filter: brightness(1.5
   paint-order: stroke; stroke: rgba(255,255,255,0.7); stroke-width: 2px; stroke-linejoin: round;
 }
 .token-number {
+  font-family: var(--font-display);
   font-size: 15px;
   font-weight: bold;
   text-anchor: middle;
@@ -421,11 +503,9 @@ html.reduce-motion .hex-tile.producing { animation: none; filter: brightness(1.5
   pointer-events: none;
 }
 .token-number.red { fill: #cc2200; }
+/* 確率ピップ（小円の <g>。board.ts が個数ぶん circle を並べる） */
 .token-dots {
-  font-size: 8px;
-  text-anchor: middle;
-  dominant-baseline: auto;
-  fill: #666;
+  fill: #6b5a3a;
   pointer-events: none;
 }
 .token-dots.red { fill: #cc2200; }
@@ -434,9 +514,13 @@ html.reduce-motion .hex-tile.producing { animation: none; filter: brightness(1.5
 .robber {
   pointer-events: none;
 }
+/* コマ画像に接地の影（盤面から浮いて見えないように）。 */
+.robber image, .pirate image, .merchant-piece image, .knight-piece image {
+  filter: drop-shadow(0 1.5px 2px rgba(0,0,0,0.5));
+}
 
 /* 建物フィギュア画像。都市化など有効ターゲットは緑の発光で示す。 */
-.building-img { pointer-events: none; }
+.building-img { pointer-events: none; filter: drop-shadow(0 1.5px 2px rgba(0,0,0,0.5)); }
 /* 建設候補(都市化など)の緑ハイライト。viewBox 縮小でも見えるよう blur を大きめに。 */
 .building-valid { filter: drop-shadow(0 0 6px #00ff88) drop-shadow(0 0 12px #00ff88); }
 /* 騎士と商人: 城壁付き都市の「黒いシルエット縁」。同じ城画像を真っ黒にして後ろに敷く。 */
@@ -457,13 +541,19 @@ html.reduce-motion .building-downgrade { animation: none; filter: drop-shadow(0 
   opacity: 0.75;
 }
 .harbor-label {
-  font-size: 11px;
+  font-family: var(--font-display);
+  font-size: 15px;
   font-weight: bold;
   text-anchor: middle;
   dominant-baseline: central;
   pointer-events: none;
   letter-spacing: -0.3px;
 }
+/* 港バッジ（羊皮紙色の札＋港色の縁）。影で盤面から少し浮かせる。 */
+.harbor-badge { pointer-events: none; filter: drop-shadow(0 1.5px 2px rgba(0,0,0,0.45)); }
+.harbor-anchor { pointer-events: none; }
+/* 港バッジの資源アイコン（絵文字の置き換え）。タップは下の辺へ通す。 */
+.harbor-res-ic { pointer-events: none; }
 /* 港頂点マーカー */
 .harbor-dot {
   fill: rgba(255,255,255,0.6);
@@ -472,11 +562,14 @@ html.reduce-motion .building-downgrade { animation: none; filter: drop-shadow(0 
 }
 
 /* タッチ端末（スマホ等）では数字・港ラベルのフォントを大きく読みやすく（PCは不変）。
-   円/バッジのジオメトリは board.ts 側で拡大している。 */
+   円/バッジのジオメトリは board.ts 側で拡大している。
+   ※ フォント値は SVG ユーザー単位。viewBox 752 を 375px 幅の端末では約360pxで描くため、
+     実効サイズは約 0.51 倍になる。実画面で 12px 以上になる値を選ぶこと
+     （25px × 0.51 ≒ 12.7px / 24px × 0.51 ≒ 12.2px）。 */
 @media (pointer: coarse) {
-  .token-number { font-size: 18px; }
-  .token-dots   { font-size: 9px; }
-  .harbor-label { font-size: 13px; letter-spacing: -0.2px; }
+  .token-number { font-size: 26px; }
+  .token-dots   { font-size: 11px; }
+  .harbor-label { font-size: 24px; letter-spacing: -0.2px; }
 }
 
 /* ---- 頂点（開拓地/都市の建設候補点） ---- */
@@ -485,7 +578,14 @@ html.reduce-motion .building-downgrade { animation: none; filter: drop-shadow(0 
   stroke: rgba(255,255,255,0.6);
   stroke-width: 1;
   cursor: pointer;
-  transition: r 0.1s, fill 0.1s;
+  transition: r 0.1s, fill 0.1s, opacity 0.2s;
+}
+/* 候補でない頂点ドットは普段は描かない（盤面を絵として見せる）。
+   当たり判定は別要素(.vertex-hit / data-vertex-id の g)なので操作性は不変。 */
+.vertex-dot:not(.valid) { opacity: 0; }
+/* PC(マウス)では盤面にカーソルを乗せている間だけ薄く見せる。 */
+@media (hover: hover) and (pointer: fine) {
+  #board:hover .vertex-dot:not(.valid) { opacity: 0.35; }
 }
 .vertex-dot:hover {
   fill: rgba(255,255,255,0.7);
@@ -501,6 +601,10 @@ html.reduce-motion .building-downgrade { animation: none; filter: drop-shadow(0 
   transition: stroke 0.1s;
 }
 .edge-line:hover { stroke: rgba(255,255,255,0.55); }
+
+/* ---- 道の縁取り（濃色の太線を本体の下に敷く。board.ts が生成。見た目のみ＝当たり判定なし） ---- */
+.road-line-casing { pointer-events: none; }
+.road-line-casing.road-damaged { opacity: 0.72; stroke-dasharray: 6 5; }
 
 /* ---- 交易と蛮族イベント「地震」: 損傷した道（横倒し＝rotateはSVG側）と選択ハイライト ---- */
 .road-line-built.road-damaged { opacity: 0.72; stroke-dasharray: 6 5; }
@@ -695,6 +799,71 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
 .place-confirm-cancel { background: rgba(255,255,255,0.14); color: #fff; }
 .place-confirm-cancel:hover { background: rgba(255,255,255,0.24); }
 
+/* ============================================================
+   インラインSVGアイコン（絵文字の置き換え。ui.ts の icon() が出力）
+   ============================================================ */
+.ui-icon {
+  width: 1.15em; height: 1.15em;
+  flex: 0 0 auto;
+  vertical-align: -0.2em;
+}
+/* アイコン＋ラベルのボタン（ヘッダー・メニュー）。中身を横並びで揃える。 */
+.has-ui-icon { display: inline-flex; align-items: center; gap: 6px; }
+.game-menu-btn.has-ui-icon { justify-content: flex-start; }
+/* summary は display を変えると三角マーカーが消えるので inline-flex にしない。 */
+summary.has-ui-icon { display: list-item; }
+summary.has-ui-icon .ui-icon { margin-right: 6px; }
+
+/* ============================================================
+   確認シート（取り消せない操作の前に1枚挟む）
+   #place-confirm と同じ見た目・語彙。ui.ts の showConfirmSheet() が出力。
+   ============================================================ */
+.confirm-overlay {
+  position: fixed; inset: 0; z-index: 10050;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  background: rgba(0,0,0,0.62);
+  backdrop-filter: blur(2px);
+}
+.confirm-sheet {
+  width: min(380px, 94vw);
+  max-height: 84vh; max-height: 84dvh;
+  overflow-y: auto;
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 16px 16px 14px;
+  border-radius: 14px;
+  background: linear-gradient(160deg, rgba(32,42,46,0.98), rgba(13,20,23,0.98));
+  border: 1px solid rgba(208,168,108,0.3);
+  box-shadow: 0 16px 44px rgba(0,0,0,0.65);
+  color: var(--text);
+}
+.confirm-title { font-size: 1.05rem; font-weight: 800; line-height: 1.4; text-align: center; }
+.confirm-lines { display: flex; flex-direction: column; gap: 6px; }
+/* 「何を失うか」を実数で並べる行。色で失う/得る/注意を見分けられるようにする。 */
+.confirm-line {
+  display: flex; align-items: center; gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(255,255,255,0.06);
+  border-left: 3px solid rgba(255,255,255,0.22);
+  font-size: 0.86rem; line-height: 1.4;
+}
+.confirm-line.tone-lose { border-left-color: #d3553f; background: rgba(211,85,63,0.14); }
+.confirm-line.tone-gain { border-left-color: #4e9a52; background: rgba(78,154,82,0.14); }
+.confirm-line.tone-warn { border-left-color: #d99a3a; background: rgba(217,154,58,0.15); color: #ffdca5; }
+.confirm-line.tone-note { border-left-color: rgba(255,255,255,0.18); color: var(--text-dim); }
+.confirm-line-text { min-width: 0; }
+.confirm-ic { width: 20px; height: 20px; object-fit: contain; flex: 0 0 auto; }
+/* 確認シートのボタンは中身がアイコン＋文字なので中央寄せの flex にする。 */
+.confirm-sheet .place-confirm-ok,
+.confirm-sheet .place-confirm-cancel {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  max-width: none;
+}
+.confirm-sheet .place-confirm-ok.confirm-danger { background: #b4402c; }
+.confirm-sheet .place-confirm-ok.confirm-danger:hover { background: #cc4d36; }
+
 /* ---- UI レイアウト ---- */
 #ui {
   display: flex;
@@ -774,6 +943,7 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   background: rgba(0,0,0,0.5);
   border: 1px solid rgba(255,215,0,0.45);
   border-radius: 10px;
+  font-family: var(--font-display);
   font-size: 1.12rem;
   font-weight: bold;
   color: #ffe34d;
@@ -861,24 +1031,38 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
 .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
 .btn-primary:active:not(:disabled) { filter: brightness(0.96); }
 
+/* ボタンは3役: 主=アンバー(.btn-primary) / 副=surface＋アンバー縁(.btn-build: 建設・交易・選択肢) /
+   破壊=赤(.btn-danger)。従来の緑(.btn-build)・黄緑(.btn-active)・茶(.btn-end)の塗り分けは廃止し、
+   選択中(.btn-active)は縁を太く光らせて示す。クラス名は据え置き（CSSのみ）。
+   ※ 縁は 2px＋濃いアンバー(--accent 相当)。中立の .btn-end（白系の細縁）と一目で区別でき、
+     かつ .btn-active の明るいアンバー(--accent-hover)＋発光とも衝突しない濃さにしている。 */
 .btn-build {
-  background: #2e6630;
-  color: #d0ffd0;
+  background: var(--surface);
+  color: var(--text);
+  border: 2px solid rgba(217,154,58,0.9);
+  box-shadow: inset 0 1px 0 rgba(255,238,206,0.06);
 }
-.btn-build:hover:not(:disabled) { background: #3d8a40; }
+.btn-build:hover:not(:disabled) { background: rgba(224,169,72,0.14); border-color: var(--accent-hover); }
 
 .btn-active {
-  background: #7aee40;
-  color: #1a3300;
-  box-shadow: 0 0 8px #7aee4088;
+  background: rgba(224,169,72,0.20);
+  color: #ffe7bd;
+  border: 2px solid var(--accent-hover);
+  box-shadow: 0 0 0 1px rgba(224,169,72,0.35) inset, 0 0 10px rgba(224,169,72,0.35);
 }
-.btn-active:hover:not(:disabled) { background: #90ff55; }
+.btn-active:hover:not(:disabled) { background: rgba(224,169,72,0.30); }
 
+/* 副（中立）: キャンセル・閉じる・ターン終了など。surface＋薄い縁。 */
 .btn-end {
-  background: #6a4020;
-  color: #ffe0b0;
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid rgba(255,255,255,0.18);
 }
-.btn-end:hover:not(:disabled) { background: #8a5828; }
+.btn-end:hover:not(:disabled) { background: rgba(255,255,255,0.10); border-color: rgba(255,255,255,0.32); }
+/* ターン終了は「中立」のまま少しだけ縁を強める。アンバー縁にすると .btn-build（建設・交易）と
+   見分けが付かなくなるので使わない（役割＝アンバー縁は操作系、白系の縁は中立、で固定する）。 */
+.btn-end.btn-end-turn { border-color: rgba(255,255,255,0.34); }
+.btn-end.btn-end-turn:hover:not(:disabled) { border-color: rgba(255,255,255,0.55); }
 
 /* 危険操作（進歩カードを捨てる等）。赤系で誤操作と区別する。 */
 .btn-danger {
@@ -901,6 +1085,12 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   flex: 2;
   min-width: 0;     /* flex子要素が収縮できるように */
   align-items: stretch;
+}
+/* 5〜6人用拡張: 6枚を1行に詰めると読めないので2段に折り返す（3枚ずつ）。 */
+.player-panels:has(.player-panel[data-pid="player5"]) { flex-wrap: wrap; }
+.player-panels:has(.player-panel[data-pid="player5"]) > .player-panel {
+  flex: 1 1 calc(33.333% - 8px);
+  min-width: 150px;
 }
 
 .player-panel {
@@ -945,6 +1135,7 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   display: flex;
   flex-direction: column;
   gap: 3px;
+  font-family: var(--font-display);
   font-size: 0.92rem;
   margin-bottom: 7px;
   border-bottom: 1px solid rgba(255,255,255,0.18);
@@ -1060,7 +1251,8 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   transition: opacity 0.15s;
 }
 .res-card.zero {
-  opacity: 0.22;
+  opacity: 0.5;
+  filter: grayscale(1);
   border-color: transparent;
 }
 .res-wood  { background: rgba(45,  106,  45, 0.45); }
@@ -1424,7 +1616,8 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   cursor: pointer;
 }
 .menu-toggle:hover { background: rgba(208,168,108,0.18); color: #fff; }
-/* スマホ縦持ち: メニューを少し小さく（safe-area 考慮・右上維持・押しやすさは確保）。
+/* スマホ縦持ち: メニューは文字を小さくしつつ、タップ領域は 44px を割らないようにする
+   （以前は 26px 高さで押しにくかった）。safe-area 考慮・右上維持。
    端ギリギリで見切れないよう、右端・上端から少し内側へ寄せる。 */
 @media (orientation: portrait) and (pointer: coarse) {
   #game-nav {
@@ -1432,7 +1625,15 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
     right: max(12px, env(safe-area-inset-right));
     gap: 5px;
   }
-  .menu-toggle { padding: 4px 9px; font-size: 0.74rem; border-radius: 7px; }
+  .menu-toggle {
+    padding: 6px 12px; font-size: 0.78rem; border-radius: 9px;
+    min-height: 44px; min-width: 44px;
+    justify-content: center;
+  }
+  /* ドロップダウンは画面外へはみ出さない範囲で広く（項目のタップ領域も確保）。 */
+  .game-menu { max-width: min(86vw, 300px); }
+  .game-menu-btn { min-height: 44px; }
+  .game-menu-select { min-height: 40px; }
 }
 .game-menu {
   position: absolute;
@@ -1442,6 +1643,12 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   gap: 8px;
   padding: 10px;
   min-width: 210px;
+  /* #game-nav が position:fixed なので、はみ出した項目はページスクロールでは追えない。
+     メニュー自身を画面内に収め、内部スクロールで最下段（ホームに戻る）まで届くようにする。 */
+  max-height: calc(100vh - 64px);
+  max-height: calc(100dvh - 64px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: linear-gradient(160deg, rgba(32,42,46,0.98), rgba(13,20,23,0.98));
   border: 1px solid rgba(208,168,108,0.26);
   border-radius: 12px;
@@ -1572,14 +1779,29 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
 #home { width: 100%; }
 
 .home-screen {
+  /* 行折り返しの flex: タイトル/カードは1行占有、ルール説明と図鑑ボタンは1行2分割（下記）。 */
   display: flex;
-  flex-direction: column;
-  align-items: center;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  align-content: center;
   justify-content: center;
   min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
-  padding: 24px 16px;
+  /* ノッチ/ホームバーを避ける（ホームは縦スクロールするので上下とも）。 */
+  padding: calc(24px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
 }
+.home-screen > .home-title { flex: 0 0 100%; text-align: center; }
+/* カードは1行占有（左右 margin で外寸を 100% にして必ず折り返す。狭幅では margin 0 で縮む）。 */
+.home-screen > .home-card { flex: 0 1 480px; margin-left: max(0px, calc(50% - 240px)); margin-right: max(0px, calc(50% - 240px)); }
+/* ルール説明（折りたたみ）と図鑑ボタンを1行2分割。ルールを開いたら全幅に戻し、図鑑は次行へ。 */
+.home-screen > .rule-panel { flex: 1 1 0; min-width: 0; max-width: 236px; margin-top: 12px; }
+.home-screen > .gallery-open-btn { flex: 1 1 0; min-width: 0; max-width: 236px; width: auto; margin: 12px 0 0 8px; align-self: stretch; }
+.home-screen > .rule-panel[open] { flex: 0 1 480px; max-width: 480px; margin-left: max(0px, calc(50% - 240px)); margin-right: max(0px, calc(50% - 240px)); }
+.home-screen > .rule-panel[open] + .gallery-open-btn { flex: 0 1 480px; max-width: 480px; margin: 12px max(0px, calc(50% - 240px)) 0; }
+/* 2分割中（閉じている間）は見出しを少し詰めて1〜2行に収める。 */
+.home-screen > .rule-panel:not([open]) .rule-summary { padding: 11px 8px; font-size: 0.86rem; }
 
 .home-title {
   font-size: 2.8rem;
@@ -1590,6 +1812,7 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
 }
 /* 「カタン」だけ真鍮〜金のグラデ文字。絵文字(🎲)は通常描画のまま。 */
 .home-title-text {
+  font-family: var(--font-display);
   background: linear-gradient(180deg, #f6e7c2 0%, #e0a948 55%, #b9802a 100%);
   -webkit-background-clip: text;
   background-clip: text;
@@ -1598,12 +1821,13 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
 }
 
 .home-card {
-  background:
-    linear-gradient(165deg, rgba(34,44,48,0.94), rgba(17,25,29,0.96)),
-    repeating-linear-gradient(135deg, rgba(208,168,108,0.022) 0 2px, transparent 2px 6px);
+  /* 半透明＋背景ぼかしで、後ろのタイトル背景(島のパノラマ)を透かす。 */
+  background: rgba(17,25,29,0.78);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
   border: 1px solid rgba(208,168,108,0.24);
   border-radius: 16px;
-  padding: 28px 36px;
+  padding: 18px 36px 20px;
   width: 100%;
   max-width: 480px;
   box-shadow: 0 18px 48px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,238,206,0.07);
@@ -1614,7 +1838,9 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   width: 100%;
   max-width: 480px;
   margin-top: 16px;
-  background: linear-gradient(165deg, rgba(34,44,48,0.9), rgba(17,25,29,0.92));
+  background: rgba(17,25,29,0.78);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
   border: 1px solid rgba(208,168,108,0.2);
   border-radius: 12px;
   box-sizing: border-box;
@@ -1622,11 +1848,12 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
 .rule-summary {
   list-style: none;
   cursor: pointer;
-  padding: 13px 18px;
-  font-size: 0.95rem;
+  padding: 11px 14px;
+  font-size: 0.9rem;
   font-weight: bold;
   color: rgba(255,255,255,0.85);
   user-select: none;
+  text-align: center;
 }
 .rule-summary::-webkit-details-marker { display: none; }
 .rule-summary::after { content: ' ▼'; font-size: 0.7rem; color: rgba(255,255,255,0.5); }
@@ -1635,6 +1862,7 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
 .rule-body {
   padding: 4px 18px 16px;
   max-height: 60vh;
+  max-height: 60dvh;
   overflow-y: auto;
 }
 .rule-section { margin-bottom: 12px; }
@@ -1692,6 +1920,7 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   border-radius: 8px;
   background: transparent;
   color: var(--text-dim);
+  font-family: var(--font-display);
   font-size: 0.92rem;
   font-weight: 700;
   cursor: pointer;
@@ -1805,6 +2034,18 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   color: var(--text);
 }
 
+/* シナリオ側の制約で選べない人数（2人用カタンの CPU 2〜5 など）。
+   選択肢ごと消すのではなく、押せないことを見せる（人数上限で消す場合は hidden 属性）。 */
+.home-radio-option.radio-disabled label {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.home-radio-option.radio-disabled label:hover {
+  background: none;
+  border-color: transparent;
+  color: var(--text-dim);
+}
+
 /* ---- 開始ボタン ---- */
 .home-start-btn {
   margin-top: 8px;
@@ -1867,7 +2108,7 @@ html.reduce-motion .vertex-preview, html.reduce-motion .edge-preview-casing { an
   .lan-join-row { flex-direction: column; }
   .lan-join-row .home-online-btn { width: 100%; padding: 12px 0; font-size: 0.95rem; }
   /* 横余白を詰めてセグメントバー(特に4択の速度)が1行に収まるようにする。 */
-  .home-card { padding: 24px 18px; }
+  .home-card { padding: 16px 18px 18px; }
 }
 /* 極狭幅: 速度の4択チップが溢れないようフォントとpaddingをさらに圧縮。 */
 @media (max-width: 360px) {
@@ -2047,7 +2288,7 @@ html.reduce-motion .lan-spinner { animation-duration: 2.4s; }
 /* 発明家: 入れ替えるタイル選択（資源アイコン＋数字） */
 .pc-tile-row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
 .pc-tile { font-size: 1rem; font-weight: 900; padding: 6px 8px; }
-.pc-tile.btn-active { background: #7aee40; color: #1a3300; box-shadow: 0 0 8px #7aee4088; }
+.pc-tile.btn-active { background: rgba(224,169,72,0.22); color: #ffe7bd; border: 2px solid var(--accent-hover); box-shadow: 0 0 10px rgba(224,169,72,0.4); }
 /* 名前＋コスト素材アイコンを縦に積んだボタンラベル（何の素材で作れるか常時表示） */
 .btn-stacked { display: flex; flex-direction: column; align-items: center; gap: 1px; line-height: 1.15; min-width: 0; }
 .btn-name { font-weight: 700; white-space: nowrap; }
@@ -2267,7 +2508,7 @@ html.reduce-motion .lan-spinner { animation-duration: 2.4s; }
 
 /* コマ・カード図鑑 */
 .gallery-overlay { position: fixed; inset: 0; z-index: 10001; background: rgba(0,0,0,0.62); display: flex; align-items: center; justify-content: center; padding: 14px; }
-.gallery-modal { background: #161b27; color: #fff; border: 1px solid rgba(255,255,255,0.14); border-radius: 14px; width: min(680px, 96vw); max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,0.7); }
+.gallery-modal { background: #161b27; color: #fff; border: 1px solid rgba(255,255,255,0.14); border-radius: 14px; width: min(680px, 96vw); max-height: 90vh; max-height: 90dvh; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,0.7); }
 .gallery-header { font-size: 1.1rem; font-weight: 800; padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,0.1); color: #ffe34d; }
 .gallery-body { overflow-y: auto; padding: 6px 16px 12px; }
 .gallery-section-title { font-size: 0.92rem; font-weight: 800; color: rgba(255,255,255,0.85); margin: 14px 0 8px; border-left: 3px solid #d0a86c; padding-left: 8px; }
@@ -2289,7 +2530,7 @@ html.reduce-motion .lan-spinner { animation-duration: 2.4s; }
 .gallery-close { margin: 10px 16px 16px; padding: 11px; border: none; border-radius: 9px; background: rgba(208,168,108,0.92); color: #1b1206; font-weight: 800; cursor: pointer; }
 .gallery-close:hover { background: #d0a86c; }
 /* 図鑑を開くボタン（TOP） */
-.gallery-open-btn { display: block; width: 100%; max-width: 480px; margin: 8px auto 0; padding: 11px; border: 1px solid rgba(208,168,108,0.5); border-radius: 10px; background: rgba(208,168,108,0.14); color: #ffdca6; font-weight: 700; cursor: pointer; font-size: 0.9rem; }
+.gallery-open-btn { display: block; width: 100%; max-width: 480px; margin: 8px auto 0; padding: 11px 12px; border: 1px solid rgba(208,168,108,0.5); border-radius: 10px; background: rgba(17,25,29,0.78); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #ffdca6; font-weight: 700; cursor: pointer; font-size: 0.9rem; }
 .gallery-open-btn:hover { background: rgba(208,168,108,0.24); }
 .res-fly.fly-in {
   /* ゆっくり飛ばして、誰に何が入ったか目で追えるようにする */
@@ -2374,6 +2615,16 @@ html.reduce-motion #board-notice { animation: none; }
   animation: playedPcIn 0.32s cubic-bezier(0.2,1.5,0.4,1) both;
 }
 #played-progress.out { animation: playedPcOut 0.42s ease-in forwards; }
+.relief-settings {
+  min-width: 0;
+  margin: 8px 0;
+  padding: 8px 12px 12px;
+  border: 1px solid rgba(214, 174, 113, .35);
+  border-radius: 8px;
+}
+.relief-settings label { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; }
+.relief-settings small { display: block; color: var(--text-dim); }
+.played-effect-desc { font-size: .82em; font-weight: normal; max-width: 34ch; margin-top: 4px; }
 .played-progress-img {
   width: clamp(118px, 38vw, 188px);
   border-radius: 12px;
@@ -2491,6 +2742,7 @@ html.reduce-motion #played-progress { animation: none; }
   animation: victPop 0.5s cubic-bezier(0.2, 1.5, 0.4, 1);
   /* スコアボードで縦に伸びても画面内に収め、スクロールで全員分を読めるようにする */
   max-height: 92vh;
+  max-height: 92dvh;
   overflow-y: auto;
 }
 @keyframes victPop { 0% { transform: scale(0.6); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
@@ -2512,12 +2764,19 @@ html.reduce-motion #played-progress { animation: none; }
   animation: victSplashPop 0.6s cubic-bezier(0.2,1.5,0.4,1) both;
   word-break: break-word; padding: 0 18px;
 }
-.victory-splash-trophy { font-size: clamp(2.6rem, 14vw, 5.4rem); line-height: 1; margin-bottom: 6px; }
+/* トロフィーは絵文字ではなくインラインSVG（.ui-icon は 1.15em）。font-size で大きさを決める。 */
+.victory-splash-trophy { font-size: clamp(2.6rem, 14vw, 5.4rem); line-height: 1; margin-bottom: 6px; color: #ffd24a; }
+.victory-splash-trophy .ui-icon { filter: drop-shadow(0 4px 16px rgba(0,0,0,0.7)); }
 @keyframes victSplashPop { 0% { opacity: 0; transform: scale(0.55); } 100% { opacity: 1; transform: scale(1); } }
 .victory-trophy {
   font-size: 2.6rem; line-height: 1; margin-bottom: 6px;
+  color: #ffd24a;
   animation: victTrophy 1.4s ease-in-out infinite;
 }
+/* 自分の勝ちは金色をより強く光らせる（絵文字の🎉に代わる祝祭表現）。 */
+.victory-trophy.mine .ui-icon,
+.victory-splash-trophy.mine .ui-icon { filter: drop-shadow(0 0 14px rgba(255,215,80,0.95)) drop-shadow(0 3px 10px rgba(0,0,0,0.6)); }
+html.reduce-motion .victory-trophy { animation: none; }
 @keyframes victTrophy {
   0%,100% { transform: translateY(0) rotate(-4deg); }
   50% { transform: translateY(-6px) rotate(4deg); }
@@ -2588,8 +2847,14 @@ html.reduce-motion #played-progress { animation: none; }
 }
 .score-row.self { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22); }
 .score-head { display: flex; align-items: center; gap: 8px; }
-.score-rank { font-size: 1.05rem; min-width: 1.7em; text-align: center; flex: 0 0 auto; }
-.score-rank.rank-1 { font-size: 1.25rem; }
+/* 順位バッジ。1位のみ王冠SVG（絵文字メダルの置き換え）を数字の前に置く。 */
+.score-rank {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 0.95rem; font-weight: 700; white-space: nowrap;
+  flex: 0 0 auto;
+}
+.score-rank.rank-1 { font-size: 1.05rem; color: #ffd700; }
+.rank-crown { width: 1.25em; height: 1.25em; }
 .score-dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.6); flex: 0 0 auto; }
 .score-name {
   font-weight: 700; font-size: 0.95rem; flex: 1 1 auto;
@@ -2643,7 +2908,7 @@ html.reduce-motion #played-progress { animation: none; }
 }
 .dicestats-modal {
   width: 100%; max-width: min(92vw, 420px);
-  max-height: 88vh; overflow-y: auto;
+  max-height: 88vh; max-height: 88dvh; overflow-y: auto;
   box-sizing: border-box;
   background: linear-gradient(160deg, rgba(32,42,46,0.98), rgba(13,20,23,0.98));
   border: 1px solid rgba(208,168,108,0.28);
@@ -3050,6 +3315,15 @@ html.reduce-motion .barbarian-attack-title { animation: none; }
   display: inline-block; max-width: 7ch;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
 }
+/* 騎士と商人5〜6人: 1番/2番の城マーカー（手番順バーの名前の後ろに付く小バッジ）。 */
+.castle-badge {
+  font-size: 0.72rem; font-weight: 800; line-height: 1;
+  padding: 2px 4px; border-radius: 6px;
+  background: rgba(255,224,168,0.18);
+  border: 1px solid rgba(255,224,168,0.5);
+  color: #ffe0a8;
+  flex: 0 0 auto;
+}
 /* 商人/発明家の盤面選択中の常駐ヒント（操作パネル上部）。青系で目立たせる。 */
 .board-select-hint {
   width: 100%; box-sizing: border-box;
@@ -3090,7 +3364,7 @@ html.reduce-motion .barbarian-attack-title { animation: none; }
   width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid rgba(255,255,255,0.7); flex: 0 0 auto;
 }
-.turn-banner-text { font-size: 1.05rem; }
+.turn-banner-text { font-family: var(--font-display); font-size: 1.05rem; }
 /* 自分の手番: より目立たせ、やわらかく点滅（強すぎない） */
 .turn-banner.mine {
   box-shadow: 0 0 14px var(--turn-color, #d99a3a);
@@ -3203,6 +3477,7 @@ html.reduce-motion .mini-panel.mine.bonus-flash { animation: none; }
    既定値に従来の式（#board は max-width:100% / max-height:78vh・縦横比 800:700）を残す。 */
 #board-area.mini-mode {
   --board-draw-width: min(100%, calc(78vh * 800 / 700));
+  --board-draw-width: min(100%, calc(78dvh * 800 / 700));
 }
 /* ミニパネルは四隅(.corner-*)に絶対配置で重ねる。中央寄せ＋盤面実描画幅に合わせる。 */
 #board-area.mini-mode .mini-panels {
@@ -3229,12 +3504,29 @@ html.reduce-motion .mini-panel.mine.bonus-flash { animation: none; }
   white-space: nowrap;
   color: #fff;
 }
+/* ミニパネルは盤面の上に重なるので、盤面の一番外側（＝港バッジの環）と衝突しやすい。
+   上段パネルは ☰ メニュー / ズーム操作を避けるため上へ動かせず、港バッジも海側へ逃がせない
+   （外へ寄せるほどパネルへ近づく）ので、盤面そのものを数px下げて縦の隙間を作る。
+   .mini-panels は inset:0（＝#board-area のパディングボックス基準）なのでパネルは動かず、
+   盤面と下段パネルだけが一緒に下がる。375×812 で左上の港バッジとの重なりは 27% → 0%。
+   （右上は上段パネルの幅がプレイヤー名の長さで伸びるため、長い名前のときだけ数px残ることがある） */
+#board-area.mini-mode > #board { margin-top: 18px; }
+
 /* 上段(P1/P2)は同じ高さ(P2基準)に揃える。右上メニューを避けるため P2 の top に P1 も合わせる。
    下段(P3/P4)はより下へ。左右位置は維持。 */
 .corner-tl { top: 32px;    left: 5px; }
 .corner-tr { top: 32px;    right: 5px; }
 .corner-bl { bottom: 6px;  left: 5px; }
 .corner-br { bottom: 6px;  right: 5px; }
+/* 5〜6人用拡張: 5人目/6人目は左右の中段へ（四隅だけでは足りない）。 */
+.corner-ml { top: 50%; left: 5px;  transform: translateY(-50%); }
+.corner-mr { top: 50%; right: 5px; transform: translateY(-50%); }
+/* スマホ縦持ち: 右上の ☰ メニューがミニパネル（プレイヤー名）に重なって読めなかったので、
+   上段2枚をメニューの下まで下げる。左右で高さが揃うよう tl/tr を同じ値にする。
+   ノッチ端末では #game-nav 自体が safe-area ぶん下がるので、その量も足す。 */
+@media (orientation: portrait) and (pointer: coarse) {
+  .corner-tl, .corner-tr { top: calc(46px + env(safe-area-inset-top)); }
+}
 .mini-row1, .mini-row2 { display: flex; align-items: center; gap: 4px; max-width: 100%; }
 .mini-dot { width: 9px; height: 9px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.6); flex: 0 0 auto; }
 .mini-name {

@@ -129,7 +129,8 @@ describe('distributeResources', () => {
   });
 
   it('does not distribute when no tile matches the dice number', () => {
-    const state = makeStateWithTile(6, 'forest', false, 0);
+    const board = makeStateWithTile(6, 'forest', false, 0);
+    const state = { ...board, tiles: { '0,0': board.tiles['0,0']! } };
     const before = { ...state.players['player1']!.hand };
     const next = distributeResources(state, 9); // 9 はマッチしない
     expect(next.players['player1']!.hand).toEqual(before);

@@ -35,6 +35,8 @@ export const LAN_SYNCED_ACTIONS: ReadonlyArray<Action['type']> = [
   'CHOOSE_EVENT_GIVE', 'CHOOSE_EVENT_HELPFUL', 'CHOOSE_EVENT_STEAL', 'CHOOSE_EVENT_DAMAGE', 'REPAIR_ROAD',
   // 交易と蛮族「Catan for Two（2人用）」
   'TB_NEUTRAL_ROAD', 'TB_NEUTRAL_SETTLEMENT', 'TB_FORCED_TRADE', 'TB_MOVE_ROBBER', 'TB_DISCARD_KNIGHT',
+  // 5〜6人用拡張（特別建設フェイズ）
+  'PASS_SPECIAL_BUILD',
 ];
 
 // LAN の手番順モード（ホストが設定）。random=毎回シャッフル / joined=入室順。
@@ -65,7 +67,7 @@ export type ClientMessage =
   | { t: 'join';   code: string; name: string }         // ルーム参加
   | { t: 'rename'; name: string }                       // 名前変更（ロビー中）
   | { t: 'setCpu'; count: number }                       // CPU 人数設定（ホストのみ）
-  | { t: 'setConfig'; cpuDifficulty?: AiDifficulty; orderMode?: LanOrderMode; scenario?: ScenarioId } // CPU強さ/手番順/盤面（ホストのみ）
+  | { t: 'setConfig'; cpuDifficulty?: AiDifficulty; orderMode?: LanOrderMode; scenario?: ScenarioId; relief?: import('../types').ReliefOptions }
   | { t: 'start' }                                       // ホストがゲーム開始
   | { t: 'resume'; code: string; you: PlayerId; token: string } // 再接続（同一プレイヤーとして復帰）
   | { t: 'restore'; code: string; you: PlayerId; token: string; sealed: string } // ルーム消失後の復元（封印スナップショット提示）
@@ -78,7 +80,7 @@ export type ServerMessage =
   | { t: 'joined'; code: string; you: PlayerId; isHost: boolean; token: string; started: boolean }
   | { t: 'lobby';  code: string; hostUrls: string[]; players: LobbyPlayer[];
       canStart: boolean; cpuCount: number; maxCpu: number;          // maxCpu=今追加できるCPU上限
-      cpuDifficulty: AiDifficulty; orderMode: LanOrderMode; scenario: ScenarioId } // ホスト設定（参加者は表示のみ）
+      cpuDifficulty: AiDifficulty; orderMode: LanOrderMode; scenario: ScenarioId; relief?: import('../types').ReliefOptions }
   | { t: 'started'; you: PlayerId; state: GameState }               // 開始（state はマスク済み）
   | { t: 'state';   state: GameState; action?: Action; by?: PlayerId } // 状態更新（MVP3 以降）
   // 復元用の封印スナップショット。サーバが暗号化した正本 state で、クライアントは中身を

@@ -3,14 +3,14 @@
 // ============================================================
 
 import './style.css';
-import type { GameState, Action, PlayerId, AiDifficulty, ResourceType, TradeOffer, ResourceHand, TbEventCard } from './types';
+import type { GameState, Action, PlayerId, AiDifficulty, ResourceType, TradeOffer, ResourceHand, TbEventCard, ReliefOptions } from './types';
 import type { PlayerOrderMode } from './engine/setup';
-import { makeHand, RESOURCE_TYPES, COMMODITY_TYPES, VP_TABLE, TILE_RESOURCE_MAP, TILE_COMMODITY_MAP, CK_BARBARIAN_MAX, CK_TRACK_NAME, PROGRESS_CARD_NAME, TB_EVENT_NAME, TB_ROAD_REPAIR_COST } from './constants';
+import { makeHand, RESOURCE_TYPES, COMMODITY_TYPES, VP_TABLE, TILE_RESOURCE_MAP, TILE_COMMODITY_MAP, CK_BARBARIAN_MAX, CK_TRACK_NAME, PROGRESS_CARD_NAME, PROGRESS_CARD_DESC, TB_EVENT_NAME, TB_ROAD_REPAIR_COST } from './constants';
 import { createInitialGameState } from './engine/createState';
-import { getScenario } from './engine/scenarios';
+import { getScenario, isPublicScenario } from './engine/scenarios';
 import type { ScenarioId } from './engine/scenarios';
 import type { PlayerSpec } from './engine/createState';
-import { applyAction, setupGainFor } from './engine/game';
+import { actingPlayer, applyAction, isBuildPhase, isFreeRoadPhase, setupGainFor } from './engine/game';
 import { findPendingDiscarder, discardCount, getRobberMoveTargets } from './engine/robber';
 import { tbEventPendingIds, tbHasDamagedRoad, tbDamagedRoadEdges } from './engine/tbEvents';
 import { tbNeutralRoadTargets, tbNeutralSettlementTargets, tbSpendCost, tbCanSpendWindow } from './engine/tbTwo';
@@ -35,10 +35,11 @@ import type { BoardRenderOptions, BoardViewport } from './renderer/board';
 import { installHexTooltip } from './renderer/hexTooltip';
 import { beginnerHint, recommendedSetupVertices } from './renderer/beginnerHints';
 import { openBeginnerHelp } from './renderer/beginnerHelp';
-import { renderUI, syncBoardDrawWidth, showAssetGallery } from './renderer/ui';
-import type { UIPhase } from './renderer/ui';
+import { renderUI, syncBoardDrawWidth, showAssetGallery, showConfirmSheet, icon, iconBtn } from './renderer/ui';
+import type { UIPhase, ConfirmLine } from './renderer/ui';
 import { attachBoardEvents, attachBoardGestures, resolvePlacePreviewAction, centeredZoom, ZOOM_LIMITS } from './renderer/events';
 import { buildScenarioSelect, getScenarioSelectValue } from './renderer/scenarioSelect';
+import { buildReliefSettings } from './renderer/reliefSettings';
 import type { BuildMode } from './renderer/events';
 import { chooseAction, evaluateTradeOffer, chooseStealTarget } from './engine/ai';
 import type { AiOpts } from './engine/ai';
@@ -46,7 +47,7 @@ import { buildActionLog, MAX_LOG_ENTRIES } from './engine/log';
 import { calcVP, calcPublicVP, victoryTarget } from './engine/scoring';
 import { buildPlayerRecap } from './engine/recap';
 import { computeDiceProduction } from './engine/dice';
-import { ASSETS, metropolisImg } from './assets/manifest'; // 画像参照は中央マニフェスト経由
+import { ASSETS, metropolisImg, pieceTint } from './assets/manifest'; // 画像参照は中央マニフェスト経由
 
 // 資源取得アニメ用の画像（手札カードと同じ。既に読込済み＝追加負荷なし）。
 const RES_FLY_IMG: Record<ResourceType, string> = {
@@ -66,7 +67,8 @@ type CpuSpeed = 'slow' | 'normal' | 'fast' | 'instant';
 interface HomeConfig {
   mode: 'cpu' | 'online';
   playerName: string;
-  cpuCount: 1 | 2 | 3;
+  // 5〜6人用拡張の盤では最大5（＝合計6人）。それ以外の盤は従来どおり最大3（＝合計4人）。
+  cpuCount: 1 | 2 | 3 | 4 | 5;
   cpuDifficulty: AiDifficulty;
   cpuSpeed: CpuSpeed;
   orderMode: PlayerOrderMode;
@@ -75,10 +77,18 @@ interface HomeConfig {
   playerOrderSpec?: PlayerId[];
   // 盤面シナリオ（未指定＝'classic'）。航海者拡張の段階導入用。
   scenario?: ScenarioId;
+  relief?: ReliefOptions;
 }
 
-const PLAYER_IDS: PlayerId[]   = ['player1', 'player2', 'player3', 'player4'];
-const PLAYER_COLORS            = ['red', 'blue', 'purple', 'orange'] as const;
+const PLAYER_IDS: PlayerId[]   = ['player1', 'player2', 'player3', 'player4', 'player5', 'player6'];
+const PLAYER_COLORS            = ['red', 'blue', 'purple', 'orange', 'green', 'brown'] as const;
+
+/** そのシナリオで参加できる人数（5〜6人用拡張の盤は公式どおり5〜6人）。 */
+function playerRangeFor(scenario: ScenarioId | undefined): { min: number; max: number } {
+  return scenario === 'classic_56' || scenario === 'cities_knights_56'
+    ? { min: 5, max: 6 }
+    : { min: 2, max: 4 };
+}
 
 // ============================================================
 // ホーム画面レンダリング
@@ -157,7 +167,8 @@ function renderHome(
   const countGroup = document.createElement('div');
   countGroup.className = 'home-radio-group';
   const defaultCount = String(lastConfig?.cpuCount ?? 1);
-  countGroup.appendChild(createRadioGroup('cpuCount', ['1', '2', '3'], defaultCount));
+  // 5〜6人用拡張の盤を選んだときだけ 4/5 も選べる（applyScenarioPlayerLimit で出し入れする）。
+  countGroup.appendChild(createRadioGroup('cpuCount', ['1', '2', '3', '4', '5'], defaultCount));
   countField.appendChild(countLabel);
   countField.appendChild(countGroup);
   cpuForm.appendChild(countField);
@@ -228,6 +239,8 @@ function renderHome(
   scenarioField.appendChild(scenarioLabel);
   scenarioField.appendChild(scenarioSelect);
   cpuForm.appendChild(scenarioField);
+  const reliefSettings = buildReliefSettings(lastConfig?.relief);
+  cpuForm.appendChild(reliefSettings.element);
 
   // ---- プレイヤー順 ----
   const orderField = document.createElement('div');
@@ -329,17 +342,35 @@ function renderHome(
 
   // 交易と蛮族「Catan for Two（2人用）」は実プレイヤー2人専用 → CPU数を1に固定し他を無効化。
   // 他のシナリオに戻したら解除する。
+  // 加えて、5〜6人用拡張の盤でだけ CPU 4/5（＝5〜6人）を選べるようにする。
   const applyScenarioPlayerLimit = (id: ScenarioId): void => {
     const twoOnly = getScenario(id).rules?.catanForTwo === true;
+    // 選べる CPU 数＝(人数レンジ − 自分1人)。5〜6人用拡張は 4〜5（＝合計5〜6人）だけを出す。
+    const range = playerRangeFor(id);
+    const minCpu = range.min - 1, maxCpu = range.max - 1;
     const radios = Array.from(countGroup.querySelectorAll<HTMLInputElement>('input[name="cpuCount"]'));
     for (const r of radios) {
-      r.disabled = twoOnly && r.value !== '1';
+      const n = parseInt(r.value, 10);
+      const overMax = n > maxCpu || n < minCpu;
+      r.disabled = (twoOnly && r.value !== '1') || overMax;
+      // 選択肢は「input + label」を .home-radio-option でくるんだ構造（createRadioGroup）。
+      // 使えない人数はラッパーごと隠す（通常の盤で 4/5 が並ばないように）。
+      const wrap = r.closest('.home-radio-option');
+      if (wrap instanceof HTMLElement) {
+        wrap.hidden = overMax;
+        wrap.classList.toggle('radio-disabled', r.disabled && !overMax);
+      }
       if (twoOnly && r.value === '1') r.checked = true;
-      r.closest('label')?.classList.toggle('radio-disabled', r.disabled);
+      if (r.disabled && r.checked) r.checked = false;
     }
-    if (twoOnly) rebuildSpec(); // 3〜4人の指定順が残らないよう作り直す
+    // 選択が外れた（人数上限が下がった）場合は1人に戻す。
+    if (!radios.some(r => r.checked)) {
+      const first = radios.find(r => !r.disabled);
+      if (first) first.checked = true;
+    }
+    rebuildSpec(); // 現在の人数に合わせて指定順を作り直す
   };
-  applyScenarioPlayerLimit(lastConfig?.scenario ?? 'classic');
+  applyScenarioPlayerLimit(getScenarioSelectValue(scenarioSelect));
 
   const startBtn = document.createElement('button');
   startBtn.className = 'home-start-btn';
@@ -361,10 +392,8 @@ function renderHome(
   screen.appendChild(buildRulePanel());
 
   // ---- コマ・カード図鑑（騎士と商人の全画像を名前・説明つきで一覧） ----
-  const galleryBtn = document.createElement('button');
-  galleryBtn.className = 'gallery-open-btn';
-  galleryBtn.textContent = '🖼 コマ・カード図鑑を見る';
-  galleryBtn.addEventListener('click', () => showAssetGallery());
+  // ラベル頭の絵文字（🖼）は Windows のフォントで豆腐(□)になっていたためインラインSVGへ。
+  const galleryBtn = iconBtn('gallery', 'コマ・カード図鑑を見る', 'gallery-open-btn', () => showAssetGallery());
   screen.appendChild(galleryBtn);
 
   container.appendChild(screen);
@@ -391,9 +420,14 @@ function renderHome(
     savePlayerName(name);
 
     const countVal = (countGroup.querySelector('input[name="cpuCount"]:checked') as HTMLInputElement | null)?.value ?? '1';
-    let cpuCount = (parseInt(countVal, 10) as 1 | 2 | 3) || 1;
+    const pickedScenario = getScenarioSelectValue(scenarioSelect);
+    let cpuCount = (parseInt(countVal, 10) as HomeConfig['cpuCount']) || 1;
+    // 盤ごとの人数レンジでクランプ（通常2〜4人・5〜6人用拡張は5〜6人）。
+    const range = playerRangeFor(pickedScenario);
+    if (cpuCount > range.max - 1) cpuCount = (range.max - 1) as HomeConfig['cpuCount'];
+    if (cpuCount < range.min - 1) cpuCount = (range.min - 1) as HomeConfig['cpuCount'];
     // 2人用カタンは実プレイヤー2人専用（UI で固定済みだが、開始時にも最終クランプ）。
-    if (getScenario(getScenarioSelectValue(scenarioSelect)).rules?.catanForTwo) cpuCount = 1;
+    if (getScenario(pickedScenario).rules?.catanForTwo) cpuCount = 1;
 
     const diffVal = (diffGroup.querySelector('input[name="cpuDiff"]:checked') as HTMLInputElement | null)?.value ?? '普通';
     const diffMap: Record<string, AiDifficulty> = { '弱': 'normal', '普通': 'strong', '強': 'elite' };
@@ -408,7 +442,7 @@ function renderHome(
 
     // プレイヤー順設定を読み取る
     const orderMode = readOrderMode();
-    const cfg: HomeConfig = { mode: 'cpu', playerName: name, cpuCount, cpuDifficulty, cpuSpeed, orderMode, scenario };
+    const cfg: HomeConfig = { mode: 'cpu', playerName: name, cpuCount, cpuDifficulty, cpuSpeed, orderMode, scenario, relief: reliefSettings.read() };
     // 指定順は現在の人数（cpuCount+1）に一致する specState のみ採用。
     // 食い違う場合は spec を渡さず initGameState 側で元順にフォールバック。
     if (orderMode === 'fixed' && specState.length === cpuCount + 1) {
@@ -499,8 +533,8 @@ function buildRulePanel(): HTMLDetailsElement {
   const details = document.createElement('details');
   details.className = 'rule-panel';
   const summary = document.createElement('summary');
-  summary.className = 'rule-summary';
-  summary.textContent = '📖 はじめての人へ（ルール説明）';
+  summary.className = 'rule-summary has-ui-icon';
+  summary.append(icon('book'), Object.assign(document.createElement('span'), { textContent: 'はじめての人へ（ルール説明）' }));
   details.appendChild(summary);
 
   const body = document.createElement('div');
@@ -612,7 +646,8 @@ function createRadioGroup(name: string, options: string[], defaultVal: string): 
 function initGameState(cfg: HomeConfig): GameState {
   // 盤面シナリオ: cfg 優先。未指定なら URL の ?scenario=（開発/動作確認用フック）。
   const urlScenario0 = new URLSearchParams(window.location.search).get('scenario') as ScenarioId | null;
-  const scenarioId = cfg.scenario ?? urlScenario0 ?? 'classic';
+  const requested = cfg.scenario ?? urlScenario0;
+  const scenarioId = isPublicScenario(requested) ? requested : 'classic';
   // 2人用カタン（catanForTwo）は実プレイヤー2人専用。?scenario= 直指定などで人数が合わない
   // 場合もここで 2人（人間1+CPU1）に丸める（createInitialGameState は不一致を例外にする）。
   const totalPlayers = getScenario(scenarioId).rules?.catanForTwo ? 2 : cfg.cpuCount + 1;
@@ -633,7 +668,7 @@ function initGameState(cfg: HomeConfig): GameState {
   }
   // 既定 'classic' は従来と同一。未知IDは createInitialGameState 側で classic にフォールバック。
   // 手番順: ランダム=毎回シャッフル / 指定=spec を検証して採用（不整合なら元順）。
-  return createInitialGameState(specs, cfg.orderMode, cfg.playerOrderSpec, undefined, scenarioId);
+  return createInitialGameState(specs, cfg.orderMode, cfg.playerOrderSpec, undefined, scenarioId, cfg.relief);
 }
 
 // ============================================================
@@ -641,7 +676,7 @@ function initGameState(cfg: HomeConfig): GameState {
 // ============================================================
 
 function computeHighlights(state: GameState, mode: BuildMode): BoardRenderOptions {
-  const pid = state.playerOrder[state.currentPlayerIndex]!;
+  const pid = actingPlayer(state);
   const opts: BoardRenderOptions = {};
 
   if (state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD') {
@@ -723,7 +758,7 @@ function computeHighlights(state: GameState, mode: BuildMode): BoardRenderOption
       return opts;
     }
 
-    if (state.turnPhase === 'TRADE_BUILD') {
+    if (isBuildPhase(state) || isFreeRoadPhase(state)) {
       if (mode === 'road') {
         opts.validEdgeIds = new Set(
           Object.keys(state.edges).filter(eid => canBuildRoad(state, pid, eid)),
@@ -981,6 +1016,8 @@ function pendingOverlayDelay(): number {
 }
 // 資源/商品の分配アニメ中フラグ。CPUの次手（特に次のダイス）を待たせ、サイコロと飛行アニメの被りを防ぐ。
 let resourceAnimating = false;
+let presentingEffects = false;
+let presentationVersion = 0;
 let _resAnimTimer: number | null = null;
 let _resAnimEndAt = 0;
 // 資源/進歩カードの飛行が出ている間、CPUの次手を待たせる。複数の飛行（資源＋進歩カード）が
@@ -993,8 +1030,16 @@ function holdResourceAnimating(ms: number): void {
   if (_resAnimTimer != null) clearTimeout(_resAnimTimer);
   _resAnimTimer = window.setTimeout(() => {
     resourceAnimating = false; _resAnimTimer = null; _resAnimEndAt = 0;
-    scheduleAiTurn();
   }, ms);
+}
+
+function afterResourceAnimation(continueTransition: () => void): void {
+  const version = presentationVersion;
+  const delay = Math.max(0, Math.ceil(_resAnimEndAt - performance.now()));
+  if (delay === 0) continueTransition();
+  else window.setTimeout(() => {
+    if (version === presentationVersion) continueTransition();
+  }, delay);
 }
 
 // 画面右上メニュー（ホーム/BGM/SE/CPU速度）の開閉状態
@@ -1035,7 +1080,7 @@ function cpuOfferSignature(cpuPid: string, offer: TradeOffer): string {
  * ハイライト計算を省く（スマホでの連打タップ遅延・実行中CSSアニメの破棄を防ぐ）。
  */
 function redraw(skipBoard = false): void {
-  if (!state) return;
+  if (!state || diceAnimating || presentingEffects) return;
 
   // ゲーム進行中は three(WebGL ダイス) を裏で先読み（初回ロールまでに用意。多重ロードは内部ガード）。
   if (state.phase === 'MAIN') preloadDiceGL();
@@ -1061,7 +1106,8 @@ function redraw(skipBoard = false): void {
   // 航海者: 金タイル産出の選択待ち(GOLD)の uiPhase 自動同期（DISCARD と同様）。
   // owed なプレイヤーが切り替わったらスロットを引き直す。GOLD を抜けたら破棄。
   if (state.phase === 'MAIN' && state.turnPhase === 'GOLD') {
-    const goldPid = state.playerOrder.find(p => ((state.pendingGoldChoice ?? {})[p] ?? 0) > 0);
+    const me = selfPlayerId();
+    const goldPid = me && (state.pendingGoldChoice?.[me] ?? 0) > 0 ? me : undefined;
     if (goldPid && (uiPhase.type !== 'goldChoice' || uiPhase.playerId !== goldPid)) {
       const owed = (state.pendingGoldChoice ?? {})[goldPid] ?? 0;
       uiPhase = { type: 'goldChoice', playerId: goldPid, slots: Array.from({ length: owed }, () => null) };
@@ -1153,7 +1199,16 @@ function redraw(skipBoard = false): void {
 // ============================================================
 
 // ユーザーが手動で開いた状態。交易依頼/捨て札中は強制で開く（mustAct）。
-let landscapeSheetUserOpen = false;
+// ボトムシートの開閉。null = ユーザーがまだ触っていない＝向きごとの既定に従う。
+// 縦持ちスマホは「盤面と操作を同時に見せる」のが目的なので既定は開（建設モードに入ると
+// setBuildMode が自動で畳んで盤面全体を見せる）。横持ちは盤面が主役なので既定は閉。
+let landscapeSheetUserOpen: boolean | null = null;
+
+/** 向きに応じたシートの既定開閉。縦持ちのタッチ端末だけ既定で開く。 */
+function defaultSheetOpen(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(orientation: portrait) and (pointer: coarse)').matches;
+}
 let sheetHandleEl: HTMLButtonElement | null = null;
 
 // 横持ちの操作対象プレイヤー（LAN=自分、ローカル=人間）。
@@ -1170,74 +1225,75 @@ function computeSheetStatus(): { text: string; alert: boolean } {
   const tr = state.pendingTrade;
   if (viewer && tr && tr.targetPlayerIds.includes(viewer) && !tr.responses[viewer]
       && (tr.state === 'TRADE_OFFER' || tr.state === 'TRADE_RESPONSE')) {
-    return { text: '🤝 交易依頼！', alert: true };
+    return { text: '交易依頼！', alert: true };
   }
   if (viewer && state.phase === 'MAIN' && state.turnPhase === 'DISCARD') {
     const h = state.players[viewer]?.hand;
     const total = h ? RESOURCE_TYPES.reduce((s, r) => s + h[r], 0) : 0;
     if (total >= 8 && !(state.discardedThisRound ?? []).includes(viewer)) {
-      return { text: '🗑 捨て札！', alert: true };
+      return { text: '捨て札！', alert: true };
     }
   }
   // 航海者: 自分が金タイル産出の選択待ちなら案内（手番でなくても出す）。
   if (viewer && state.phase === 'MAIN' && state.turnPhase === 'GOLD'
       && ((state.pendingGoldChoice ?? {})[viewer] ?? 0) > 0) {
     // T&B イベント（豊作の年など）でも GOLD を流用しているため文言を出し分ける。
-    return { text: state.tbPendingEventNumber != null ? '✨ 資源を選択！' : '✨ 金を選択！', alert: true };
+    return { text: state.droughtAid?.pending.includes(viewer) ? '補給の資源を選択！'
+      : state.tbPendingEventNumber != null ? '資源を選択！' : '金を選択！', alert: true };
   }
   // 交易と蛮族イベント: 自分が選択待ちなら案内（手番でなくても出す）。
   if (viewer && state.phase === 'MAIN') {
     if (state.turnPhase === 'EVENT_GIVE' && (state.tbPendingEventGive ?? {})[viewer])
-      return { text: '🎁 左隣へ渡す資源を選択！', alert: true };
+      return { text: '左隣へ渡す資源を選択！', alert: true };
     if (state.turnPhase === 'EVENT_HELPFUL' && (state.tbPendingEventHelpful ?? []).includes(viewer))
-      return { text: '🎁 渡す相手と資源を選択！', alert: true };
+      return { text: '渡す相手と資源を選択！', alert: true };
     if (state.turnPhase === 'EVENT_STEAL' && state.tbPendingEventSteal?.playerId === viewer)
-      return { text: '⚔ 奪う相手を選択！', alert: true };
+      return { text: '奪う相手を選択！', alert: true };
     if (state.turnPhase === 'EVENT_DAMAGE' && (state.tbPendingEventDamage ?? []).includes(viewer))
-      return { text: '🚧 損傷させる自分の道をタップ', alert: true };
+      return { text: '損傷させる自分の道をタップ', alert: true };
   }
   if (viewer && cur === viewer) {
     if (state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD') {
       if (state.setupSubPhase === 'PLACE_ROAD') {
         // 航海者: 海岸の開拓地なら道の代わりに船を置ける → その場合は選択を促す。
         const canShip = Object.keys(state.edges).some(eid => canBuildShip(state, cur, eid));
-        return { text: canShip ? '🛤 道 か ⛵ 船 を配置（海岸はどちらでもOK）' : '🛤 道を配置', alert: false };
+        return { text: canShip ? '道 か 船 を配置（海岸はどちらでもOK）' : '道を配置', alert: false };
       }
-      return { text: '🏠 開拓地を配置', alert: false };
+      return { text: '開拓地を配置', alert: false };
     }
-    if (state.turnPhase === 'PRE_ROLL') return { text: state.tbEventCards ? '🃏 イベントカードをめくる' : '🎲 ダイス', alert: false };
-    if (state.turnPhase === 'ROBBER')   return { text: '🦹 盗賊を移動するタイルをタップ', alert: true };
-    if (state.turnPhase === 'CITY_DOWNGRADE') return { text: '⚔ 格下げする自分の都市をタップ', alert: true };
-    if (state.turnPhase === 'PROGRESS_DISCARD') return { text: '📜 進歩カードが5枚 — 捨てる1枚を選択', alert: true };
+    if (state.turnPhase === 'PRE_ROLL') return { text: state.tbEventCards ? 'イベントカードをめくる' : 'ダイス', alert: false };
+    if (state.turnPhase === 'ROBBER')   return { text: '盗賊を移動するタイルをタップ', alert: true };
+    if (state.turnPhase === 'CITY_DOWNGRADE') return { text: '格下げする自分の都市をタップ', alert: true };
+    if (state.turnPhase === 'PROGRESS_DISCARD') return { text: '進歩カードが5枚 — 捨てる1枚を選択', alert: true };
     if (state.turnPhase === 'TRADE_BUILD') {
-      if (buildMode === 'road')       return { text: '🛤 道を配置', alert: false };
-      if (buildMode === 'ship')       return { text: '🚢 船を配置', alert: false };
-      if (buildMode === 'moveShip')   return { text: moveShipFrom ? '⛵ 移動先をタップ' : '⛵ 動かす船を選択', alert: false };
-      if (buildMode === 'moveKnight') return { text: moveKnightFrom ? '🛡 移動先をタップ' : '🛡 動かす騎士を選択', alert: false };
-      if (buildMode === 'chaseRobber') return { text: '🦹 追い払う騎士を選択', alert: false };
-      if (buildMode === 'buildKnight') return { text: '🛡 騎士を置く頂点をタップ', alert: false };
-      if (buildMode === 'activateKnight') return { text: '⚡ 起動する騎士をタップ', alert: false };
-      if (buildMode === 'upgradeKnight') return { text: '⬆ 昇格する騎士をタップ', alert: false };
-      if (buildMode === 'placeMerchant') return { text: '🏪 商人を置く資源タイルをタップ', alert: true };
-      if (buildMode === 'inventorSwap') return { text: inventorFirstTile ? '🔄 入れ替え先のタイルをタップ' : '🔄 入れ替える1つ目のタイルをタップ', alert: true };
-      if (buildMode === 'placeBishop') return { text: '⛪ 盗賊を置くタイルをタップ', alert: true };
-      if (buildMode === 'selectDiplomatRoad') return { text: '📜 撤去する道をタップ（自分の道は建て直し可）', alert: true };
-      if (buildMode === 'selectDeserterKnight') return { text: deserterRemoveVid ? '🏃 得た騎士を置く頂点をタップ' : '🏃 消す相手の騎士をタップ', alert: true };
-      if (buildMode === 'selectMedicineSettlement') return { text: '💊 都市にする開拓地をタップ', alert: true };
-      if (buildMode === 'selectMetropolis') return { text: '🏛 メトロポリスにする都市をタップ', alert: true };
-      if (buildMode === 'selectSmithKnight') return { text: smithFirstKnight ? '⚒ 昇格する2体目の騎士をタップ' : '⚒ 昇格する騎士をタップ（最大2体）', alert: true };
-      if (buildMode === 'selectEngineerCity') return { text: '🧱 城壁を建てる都市をタップ', alert: true };
-      if (buildMode === 'selectWallCity') return { text: '🧱 城壁を建てる都市をタップ', alert: true };
-      if (buildMode === 'selectIntrigueKnight') return { text: '🗡 退去させる敵騎士をタップ', alert: true };
-      if (buildMode === 'settlement') return { text: '🏠 開拓地を配置', alert: false };
-      if (buildMode === 'city')       return { text: '🏙 都市を配置', alert: false };
-      return { text: '🛠 建設・交易', alert: false };
+      if (buildMode === 'road')       return { text: '道を配置', alert: false };
+      if (buildMode === 'ship')       return { text: '船を配置', alert: false };
+      if (buildMode === 'moveShip')   return { text: moveShipFrom ? '移動先をタップ' : '動かす船を選択', alert: false };
+      if (buildMode === 'moveKnight') return { text: moveKnightFrom ? '移動先をタップ' : '動かす騎士を選択', alert: false };
+      if (buildMode === 'chaseRobber') return { text: '追い払う騎士を選択', alert: false };
+      if (buildMode === 'buildKnight') return { text: '騎士を置く頂点をタップ', alert: false };
+      if (buildMode === 'activateKnight') return { text: '起動する騎士をタップ', alert: false };
+      if (buildMode === 'upgradeKnight') return { text: '昇格する騎士をタップ', alert: false };
+      if (buildMode === 'placeMerchant') return { text: '商人を置く資源タイルをタップ', alert: true };
+      if (buildMode === 'inventorSwap') return { text: inventorFirstTile ? '入れ替え先のタイルをタップ' : '入れ替える1つ目のタイルをタップ', alert: true };
+      if (buildMode === 'placeBishop') return { text: '盗賊を置くタイルをタップ', alert: true };
+      if (buildMode === 'selectDiplomatRoad') return { text: '撤去する道をタップ（自分の道は建て直し可）', alert: true };
+      if (buildMode === 'selectDeserterKnight') return { text: deserterRemoveVid ? '得た騎士を置く頂点をタップ' : '消す相手の騎士をタップ', alert: true };
+      if (buildMode === 'selectMedicineSettlement') return { text: '都市にする開拓地をタップ', alert: true };
+      if (buildMode === 'selectMetropolis') return { text: 'メトロポリスにする都市をタップ', alert: true };
+      if (buildMode === 'selectSmithKnight') return { text: smithFirstKnight ? '昇格する2体目の騎士をタップ' : '昇格する騎士をタップ（最大2体）', alert: true };
+      if (buildMode === 'selectEngineerCity') return { text: '城壁を建てる都市をタップ', alert: true };
+      if (buildMode === 'selectWallCity') return { text: '城壁を建てる都市をタップ', alert: true };
+      if (buildMode === 'selectIntrigueKnight') return { text: '退去させる敵騎士をタップ', alert: true };
+      if (buildMode === 'settlement') return { text: '開拓地を配置', alert: false };
+      if (buildMode === 'city')       return { text: '都市を配置', alert: false };
+      return { text: '建設・交易', alert: false };
     }
   }
   if (cur) {
     const p = state.players[cur];
     // CPU/人間を問わず控えめに「○○ の番」とだけ表示（CPUを強調しすぎない）。
-    return { text: `⏳ ${p?.name ?? ''} の番`, alert: false };
+    return { text: `${p?.name ?? ''} の番`, alert: false };
   }
   return { text: '', alert: false };
 }
@@ -1249,7 +1305,7 @@ function updateLandscapeSheet(): void {
     sheetHandleEl.id = 'ui-sheet-handle';
     sheetHandleEl.type = 'button';
     sheetHandleEl.addEventListener('click', () => {
-      landscapeSheetUserOpen = !landscapeSheetUserOpen;
+      landscapeSheetUserOpen = !(landscapeSheetUserOpen ?? defaultSheetOpen());
       updateLandscapeSheet();
     });
     appDiv.appendChild(sheetHandleEl);
@@ -1257,7 +1313,7 @@ function updateLandscapeSheet(): void {
   if (!state) return;
   const st = computeSheetStatus();
   // 交易/捨て札は自動展開。建設モード中は盤面をタップさせたいので自動収納。
-  const open = st.alert || (landscapeSheetUserOpen && buildMode === 'idle');
+  const open = st.alert || ((landscapeSheetUserOpen ?? defaultSheetOpen()) && buildMode === 'idle');
   document.body.classList.toggle('lsheet-open', open);
   sheetHandleEl.classList.toggle('alert', st.alert);
   const arrow = open ? '▼ 閉じる' : '▲ 操作';
@@ -1315,10 +1371,12 @@ function updateGameNav(): void {
     gameNav.appendChild(homeBtn);
   }
 
-  // 右上の「☰ メニュー」（補助操作をまとめてメイン操作の邪魔をしない）
+  // 右上の「メニュー」（補助操作をまとめてメイン操作の邪魔をしない）。
+  // 対戦中のヘッダーはこのボタン1個だけにする（遊び方・ホーム等は中に入れる）。
   const menuBtn = document.createElement('button');
-  menuBtn.className = 'menu-toggle';
-  menuBtn.textContent = '☰ メニュー';
+  menuBtn.className = 'menu-toggle has-ui-icon';
+  menuBtn.type = 'button';
+  menuBtn.append(icon('menu'), Object.assign(document.createElement('span'), { textContent: 'メニュー' }));
   menuBtn.setAttribute('aria-label', 'メニュー');
   const dd = document.createElement('div');
   dd.className = 'game-menu';
@@ -1379,7 +1437,8 @@ function updateGameNav(): void {
     begRow.className = 'game-menu-row';
     const lbl = document.createElement('span');
     lbl.className = 'game-menu-label';
-    lbl.textContent = '🔰 初心者モード';
+    lbl.classList.add('has-ui-icon');
+    lbl.append(icon('help'), Object.assign(document.createElement('span'), { textContent: '初心者モード' }));
     const sel = document.createElement('select');
     sel.className = 'game-menu-select';
     ([['on', 'ON'], ['off', 'OFF']] as [string, string][]).forEach(([v, t]) => {
@@ -1464,12 +1523,18 @@ function updateGameNav(): void {
   const bgmRow = document.createElement('div');
   bgmRow.className = 'game-menu-row';
   const bgmBtn = document.createElement('button');
-  bgmBtn.className = 'game-menu-btn';
-  bgmBtn.textContent = isBgmEnabled() ? '🔊 BGM ON' : '🔇 BGM OFF';
+  bgmBtn.className = 'game-menu-btn has-ui-icon';
+  // アイコン（SVG）＋ラベルを入れ直すヘルパ。絵文字は使わない。
+  const setBgmLabel = (): void => {
+    bgmBtn.textContent = '';
+    bgmBtn.append(icon(isBgmEnabled() ? 'volume' : 'volumeOff'),
+      Object.assign(document.createElement('span'), { textContent: isBgmEnabled() ? 'BGM ON' : 'BGM OFF' }));
+  };
+  setBgmLabel();
   bgmBtn.addEventListener('click', () => {
     setBgmEnabled(!isBgmEnabled());
     if (isBgmEnabled()) bgmStart(); else bgmStop();
-    bgmBtn.textContent = isBgmEnabled() ? '🔊 BGM ON' : '🔇 BGM OFF';
+    setBgmLabel();
   });
   const volSlider = document.createElement('input');
   volSlider.type = 'range'; volSlider.min = '0'; volSlider.max = '100';
@@ -1504,11 +1569,16 @@ function updateGameNav(): void {
   const seRow = document.createElement('div');
   seRow.className = 'game-menu-row';
   const seBtn = document.createElement('button');
-  seBtn.className = 'game-menu-btn';
-  seBtn.textContent = isSeEnabled() ? '🔔 効果音 ON' : '🔕 効果音 OFF';
+  seBtn.className = 'game-menu-btn has-ui-icon';
+  const setSeLabel = (): void => {
+    seBtn.textContent = '';
+    seBtn.append(icon(isSeEnabled() ? 'bell' : 'bellOff'),
+      Object.assign(document.createElement('span'), { textContent: isSeEnabled() ? '効果音 ON' : '効果音 OFF' }));
+  };
+  setSeLabel();
   seBtn.addEventListener('click', () => {
     setSeEnabled(!isSeEnabled());
-    seBtn.textContent = isSeEnabled() ? '🔔 効果音 ON' : '🔕 効果音 OFF';
+    setSeLabel();
   });
   const seVol = document.createElement('input');
   seVol.type = 'range'; seVol.min = '0'; seVol.max = '100';
@@ -1525,20 +1595,22 @@ function updateGameNav(): void {
   // 触覚フィードバック（対応端末のみ表示。設定は localStorage に永続）。
   if (hapticsSupported()) {
     const hapBtn = document.createElement('button');
-    hapBtn.className = 'game-menu-btn';
-    hapBtn.textContent = isHapticsEnabled() ? '📳 振動 ON' : '📴 振動 OFF';
+    hapBtn.className = 'game-menu-btn has-ui-icon';
+    const setHapLabel = (): void => {
+      hapBtn.textContent = '';
+      hapBtn.append(icon('vibrate'),
+        Object.assign(document.createElement('span'), { textContent: isHapticsEnabled() ? '振動 ON' : '振動 OFF' }));
+    };
+    setHapLabel();
     hapBtn.addEventListener('click', () => {
       setHapticsEnabled(!isHapticsEnabled());
-      hapBtn.textContent = isHapticsEnabled() ? '📳 振動 ON' : '📴 振動 OFF';
+      setHapLabel();
     });
     dd.appendChild(hapBtn);
   }
 
   // 出目分布グラフ
-  const statsBtn = document.createElement('button');
-  statsBtn.className = 'game-menu-btn';
-  statsBtn.textContent = '🎲 出目分布';
-  statsBtn.addEventListener('click', () => {
+  const statsBtn = iconBtn('chart', '出目分布', 'game-menu-btn', () => {
     gameMenuOpen = false;
     dd.style.display = 'none';
     showDiceStatsModal();
@@ -1547,35 +1619,60 @@ function updateGameNav(): void {
 
   // 交易の自動拒否（人間向け。ONなら他プレイヤーからの提案を自動で拒否）
   const autoRejBtn = document.createElement('button');
-  autoRejBtn.className = 'game-menu-btn';
-  autoRejBtn.textContent = autoRejectTrades ? '🚫 交易を自動拒否 ON' : '🤝 交易を自動拒否 OFF';
+  autoRejBtn.className = 'game-menu-btn has-ui-icon';
+  const setAutoRejLabel = (): void => {
+    autoRejBtn.textContent = '';
+    autoRejBtn.append(icon(autoRejectTrades ? 'ban' : 'trade'),
+      Object.assign(document.createElement('span'), { textContent: autoRejectTrades ? '交易を自動拒否 ON' : '交易を自動拒否 OFF' }));
+  };
+  setAutoRejLabel();
   autoRejBtn.addEventListener('click', () => {
     autoRejectTrades = !autoRejectTrades;
-    autoRejBtn.textContent = autoRejectTrades ? '🚫 交易を自動拒否 ON' : '🤝 交易を自動拒否 OFF';
+    setAutoRejLabel();
     // ONにした瞬間、保留中の提案があれば適用する
     if (autoRejectTrades) scheduleHumanTradeAutoReject();
   });
   dd.appendChild(autoRejBtn);
 
-  // ホームに戻る（誤クリック防止のため最下部・確認ダイアログ付き。ゲーム中のみ）
+  // 「遊び方」（目的・手番の流れ・建設コスト＋このゲーム固有ルールの早見表）。
+  // 以前は盤面右上に独立ボタンで出していたが、数字タイルに重なって盤面を隠していたため
+  // ☰ メニューの中へ移した（対戦中のヘッダーは ☰ 1個だけにする）。
   if (state.phase !== 'GAME_OVER') {
-    const homeBtn = document.createElement('button');
-    homeBtn.className = 'game-menu-btn game-menu-danger';
-    homeBtn.textContent = '🏠 ホームに戻る';
-    homeBtn.addEventListener('click', () => {
-      if (window.confirm('ホームに戻りますか？現在のゲームは終了します。')) returnToHome();
+    const helpBtn = iconBtn('help', '遊び方', 'game-menu-btn beginner-help-nav-btn', () => {
+      gameMenuOpen = false;
+      dd.style.display = 'none';
+      openBeginnerHelp(state);
     });
-    dd.appendChild(homeBtn);
+    dd.appendChild(helpBtn);
   }
 
-  // 「🔰 遊び方」ボタン（目的・手番の流れ・建設コスト＋このゲーム固有ルールの早見表）。
-  // 初心者モードに限らず常時表示（シナリオ別の詳細ルールを誰でも確認できるように）。
+  // ホームに戻る（誤クリック防止のため最下部・確認シート付き。ゲーム中のみ）
   if (state.phase !== 'GAME_OVER') {
-    const helpBtn = document.createElement('button');
-    helpBtn.className = 'btn-nav beginner-help-nav-btn';
-    helpBtn.textContent = '🔰 遊び方';
-    helpBtn.addEventListener('click', () => openBeginnerHelp(state));
-    gameNav.appendChild(helpBtn);
+    const homeBtn = iconBtn('home', 'ホームに戻る', 'game-menu-btn game-menu-danger', () => {
+      gameMenuOpen = false;
+      dd.style.display = 'none';
+      const me = selfPlayerId();
+      const lines: ConfirmLine[] = [
+        { icon: icon('alert'), text: '進行中のこの対局は破棄されます（あとから戻れません）', tone: 'lose' },
+      ];
+      if (me) {
+        const p = state.players[me];
+        const built = (init: number, left: number): number => Math.max(0, init - left);
+        lines.push({
+          text: `${p?.name ?? 'あなた'}：${calcVP(state, me)}点`
+            + `／開拓地 ${built(5, p?.remainingSettlements ?? 5)}・都市 ${built(4, p?.remainingCities ?? 4)}`,
+          tone: 'note',
+        });
+      }
+      showConfirmSheet({
+        title: 'ホームに戻る？',
+        lines,
+        okLabel: '破棄してホームへ',
+        danger: true,
+        onOk: returnToHome,
+      });
+    });
+    dd.appendChild(homeBtn);
   }
 
   const wrap = document.createElement('div');
@@ -1701,7 +1798,7 @@ function scheduleHumanTradeAutoReject(): void {
 function scheduleAiTurn(): void {
   if (!state || state.phase === 'GAME_OVER') return;
   // 資源分配アニメ中はCPUの次手を待つ（クリア時に再呼び出しされる）。サイコロとの被り防止。
-  if (resourceAnimating) return;
+  if (diceAnimating || presentingEffects || resourceAnimating) return;
 
   const gen = gameGeneration;
 
@@ -1766,6 +1863,18 @@ function scheduleAiTurn(): void {
       setTimeout(() => {
         if (gen !== gameGeneration) return;
         runCpuStep(epid, {});
+      }, aiDelayMs());
+    }
+    return;
+  }
+
+  // 5〜6人用拡張の特別建設フェイズ: 待ち行列の先頭が CPU なら自動で建設・パスさせる。
+  if (state.phase === 'MAIN' && state.turnPhase === 'SPECIAL_BUILD') {
+    const sbPid = state.sbpQueue?.[0];
+    if (sbPid && state.players[sbPid]?.type === 'ai') {
+      setTimeout(() => {
+        if (gen !== gameGeneration) return;
+        runCpuStep(sbPid, { skipPlayerTrade: true });
       }, aiDelayMs());
     }
     return;
@@ -1839,6 +1948,11 @@ function cpuIsResponsible(): boolean {
   // 交易と蛮族イベント: 選択待ちの対象に CPU がいる時だけ CPU 責任（GOLD 等と同方針）。
   if (state.phase === 'MAIN' && tbEventPendingIds(state).length > 0) {
     return tbEventPendingIds(state).some(p => state.players[p]?.type === 'ai');
+  }
+  // 5〜6人用拡張の特別建設フェイズ: 行動者は待ち行列の先頭（手番プレイヤーではない）。
+  if (state.phase === 'MAIN' && state.turnPhase === 'SPECIAL_BUILD') {
+    const head = state.sbpQueue?.[0];
+    return !!head && state.players[head]?.type === 'ai';
   }
   const cur = state.playerOrder[state.currentPlayerIndex];
   return !!cur && state.players[cur]?.type === 'ai';
@@ -1934,6 +2048,12 @@ function safeFallbackAction(): Action | null {
     if (epid) return chooseAction(state, epid);
     return null;
   }
+  // 5〜6人用拡張の特別建設フェイズ: 行動者は待ち行列の先頭。詰まったら「建設を終える」で進める。
+  if (state.phase === 'MAIN' && state.turnPhase === 'SPECIAL_BUILD') {
+    const head = state.sbpQueue?.[0];
+    if (!head || state.players[head]?.type !== 'ai') return null;
+    return chooseAction(state, head) ?? { type: 'PASS_SPECIAL_BUILD', playerId: head };
+  }
   const cur = state.playerOrder[state.currentPlayerIndex];
   if (!cur || state.players[cur]?.type !== 'ai') return null; // 人間の番は強制しない
   // 交易と蛮族「Catan for Two」: 中立コマの配置待ち（chooseAction=chooseTbNeutral が第一候補。
@@ -1993,8 +2113,9 @@ function spawnResFlyer(
   // 遅延スポーンは世代ガード必須: delay は最大数秒あり、ホーム復帰/新ゲーム開始後に
   // 旧ゲームのアイコンが画面上を飛び続けるのを防ぐ（clearTransientFx は未発火タイマーを消せない）。
   const gen = gameGeneration;
+  const version = presentationVersion;
   setTimeout(() => {
-    if (gen !== gameGeneration) return;
+    if (gen !== gameGeneration || version !== presentationVersion) return;
     const span = document.createElement('span');
     span.className = 'res-fly';
     if (hidden) {
@@ -2021,7 +2142,7 @@ function spawnResFlyer(
     requestAnimationFrame(() => requestAnimationFrame(() => { span.classList.add('fly-in'); }));
     setTimeout(() => {
       span.remove();
-      if (gen !== gameGeneration) return; // 着地SE/ポップも旧ゲーム分は抑止
+      if (gen !== gameGeneration || version !== presentationVersion) return;
       playSE('resource');
       // 着地ポップ: パネルを一瞬だけ弾ませる（reduced-motion時はCSS側でアニメ無効）。
       if (landEl) {
@@ -2152,6 +2273,8 @@ function animateRobberMove(fromTileId: string, toTileId: string): void {
 
 const PLAYER_HEX: Record<string, string> = {
   player1: '#e03030', player2: '#3060e0', player3: '#a855f7', player4: '#f0a020',
+  // 5〜6人用拡張の追加2色（緑・茶）。盤面/パネル/ロビーと同じ正準パレット。
+  player5: '#2fa84a', player6: '#8a5a2b',
 };
 const CONFETTI_COLORS = ['#ffd700', '#ff5b5b', '#5ba8f5', '#a855f7', '#f0a020', '#7aee40', '#ffffff'];
 // 勝利を確定させたアクションから勝因を推定（不明なら「10点到達」）
@@ -2163,8 +2286,15 @@ const VICTORY_REASON: Record<string, string> = {
   BUY_DEV_CARD:     '勝利点カードで勝利！',
 };
 
-// 終了画面の順位ラベル。
-const RANK_LABEL: Record<number, string> = { 1: '🥇', 2: '🥈', 3: '🥉', 4: '4位' };
+// 終了画面の順位バッジ。メダル絵文字(🥇🥈🥉)は端末のフォント差が大きいので、
+// 1位だけ自前の王冠SVG＋「N位」のテキストで統一する。
+function rankBadge(rank: number): HTMLSpanElement {
+  const s = document.createElement('span');
+  s.className = `score-rank rank-${rank}`;
+  if (rank === 1) s.appendChild(icon('crown', 'rank-crown'));
+  s.appendChild(document.createTextNode(`${rank}位`));
+  return s;
+}
 
 function scoreChip(text: string, bonus = false): HTMLSpanElement {
   const s = document.createElement('span');
@@ -2211,9 +2341,7 @@ function buildVictoryScoreboard(): HTMLDivElement {
 
     const head = document.createElement('div');
     head.className = 'score-head';
-    const rankEl = document.createElement('span');
-    rankEl.className = `score-rank rank-${rank}`;
-    rankEl.textContent = RANK_LABEL[rank] ?? `${rank}位`;
+    const rankEl = rankBadge(rank);
     const dot = document.createElement('span'); dot.className = 'score-dot'; dot.style.background = color;
     const name = document.createElement('span'); name.className = 'score-name';
     name.textContent = `${p.name}${p.type === 'ai' ? '（CPU）' : ''}${row.pid === me ? '〔あなた〕' : ''}`;
@@ -2229,7 +2357,13 @@ function buildVictoryScoreboard(): HTMLDivElement {
     if (plainCities > 0)   bd.appendChild(scoreChipIcon(ASSETS.piece.city, `×${plainCities}`, false, '都市（各2点）'));
     // 騎士と商人: メトロポリス（各4点：都市の基本2点＋発展ボーナス2点）。基本ゲームには存在しない。
     // 都市チップから除外している（plainCities）ため、ここで都市基本2点も含めた合計4点を表示し、★VPと内訳を一致させる。
-    if (r.metropolises > 0) bd.appendChild(scoreChipIcon(metropolisImg(p.color), `×${r.metropolises}（+${r.metropolises * 4}）`, true, 'メトロポリス（各4点）'));
+    if (r.metropolises > 0) {
+      const chip = scoreChipIcon(metropolisImg(p.color), `×${r.metropolises}（+${r.metropolises * 4}）`, true, 'メトロポリス（各4点）');
+      // 5〜6人用拡張の追加色（緑・茶）は専用画像が無いので色相回転で着色する（盤面のコマと同じ見た目に）。
+      const tint = pieceTint(p.color);
+      if (tint) chip.querySelectorAll('img').forEach(im => { (im as HTMLImageElement).style.filter = tint; });
+      bd.appendChild(chip);
+    }
     if (r.hasLongestRoad)  bd.appendChild(scoreChipIcon(ASSETS.action.road, '最長+2', true, '最長交易路'));
     // 最大騎士力は基本ゲームのみ（騎士と商人は騎士コマ制のため非表示）。
     if (!r.isCk && r.hasLargestArmy) bd.appendChild(scoreChipIcon(ASSETS.knight.basic, '最大+2', true, '最大騎士力'));
@@ -2298,9 +2432,10 @@ function showVictoryOverlay(winnerId: PlayerId, causeAction: string): void {
   modal.className = 'victory-modal';
   modal.style.borderColor = color;
 
+  // 優勝トロフィー。絵文字（🎉🏆）は端末差で豆腐になるためインラインSVGで描く。
   const trophy = document.createElement('div');
-  trophy.className = 'victory-trophy';
-  trophy.textContent = isHuman ? '🎉🏆🎉' : '🏆';
+  trophy.className = `victory-trophy${isHuman ? ' mine' : ''}`;
+  trophy.appendChild(icon('trophy'));
   modal.appendChild(trophy);
 
   const dot = document.createElement('span'); dot.className = 'victory-dot'; dot.style.background = color;
@@ -2326,28 +2461,17 @@ function showVictoryOverlay(winnerId: PlayerId, causeAction: string): void {
   const btnRow = document.createElement('div');
   btnRow.className = 'victory-btns';
   if (lastConfig) {
-    const again = document.createElement('button');
-    again.className = 'btn-nav btn-nav-primary';
-    again.textContent = '🔄 もう一度遊ぶ';
-    again.addEventListener('click', () => { overlay.remove(); if (lastConfig) startGame(lastConfig); });
+    const again = iconBtn('refresh', 'もう一度遊ぶ', 'btn-nav btn-nav-primary',
+      () => { overlay.remove(); if (lastConfig) startGame(lastConfig); });
     btnRow.appendChild(again);
   }
-  const home = document.createElement('button');
-  home.className = 'btn-nav';
-  home.textContent = '🏠 ホームに戻る';
-  home.addEventListener('click', () => { overlay.remove(); returnToHome(); });
+  const home = iconBtn('home', 'ホームに戻る', 'btn-nav', () => { overlay.remove(); returnToHome(); });
   btnRow.appendChild(home);
   // 勝利後でもこのゲームの出目分布を見られるように
-  const statsBtn = document.createElement('button');
-  statsBtn.className = 'btn-nav';
-  statsBtn.textContent = '🎲 出目分布';
-  statsBtn.addEventListener('click', () => showDiceStatsModal());
+  const statsBtn = iconBtn('chart', '出目分布', 'btn-nav', () => showDiceStatsModal());
   btnRow.appendChild(statsBtn);
   // 結果モーダルを一時的に隠して最終盤面をゆっくり見る（感想戦用）。フローティングボタンで結果に戻せる。
-  const viewBoardBtn = document.createElement('button');
-  viewBoardBtn.className = 'btn-nav';
-  viewBoardBtn.textContent = '🗺 最終盤面を見る';
-  viewBoardBtn.addEventListener('click', () => hideVictoryOverlayForBoardView(overlay));
+  const viewBoardBtn = iconBtn('map', '最終盤面を見る', 'btn-nav', () => hideVictoryOverlayForBoardView(overlay));
   btnRow.appendChild(viewBoardBtn);
   modal.appendChild(btnRow);
   overlay.appendChild(modal);
@@ -2363,7 +2487,7 @@ function showVictoryOverlay(winnerId: PlayerId, causeAction: string): void {
     const big = document.createElement('div');
     big.className = 'victory-splash-title';
     big.style.color = color;
-    const t = document.createElement('div'); t.className = 'victory-splash-trophy'; t.textContent = isHuman ? '🎉🏆🎉' : '🏆';
+    const t = document.createElement('div'); t.className = `victory-splash-trophy${isHuman ? ' mine' : ''}`; t.appendChild(icon('trophy'));
     const n = document.createElement('div'); n.textContent = `${winner.name} 勝利！`;
     big.append(t, n);
     splash.appendChild(big);
@@ -2392,7 +2516,9 @@ function hideVictoryOverlayForBoardView(overlay: HTMLDivElement): void {
   document.getElementById('victory-reopen-btn')?.remove();
   const reopen = document.createElement('button');
   reopen.id = 'victory-reopen-btn';
-  reopen.textContent = '🏆 結果を見る';
+  reopen.className = 'has-ui-icon';
+  reopen.type = 'button';
+  reopen.append(icon('trophy'), Object.assign(document.createElement('span'), { textContent: '結果を見る' }));
   reopen.addEventListener('click', () => {
     overlay.classList.remove('victory-hidden');
     reopen.remove();
@@ -2632,6 +2758,7 @@ function animateSetupGain(oldState: GameState, vertexId: string): void {
     spawnResFlyer(RES_FLY_IMG[r], target, jitter, delay, targetEl);
     delay += RES_FLY_STAGGER;
   }
+  holdResourceAnimating(delay - RES_FLY_STAGGER + RES_FLY_MS + 120);
 }
 
 function triggerResourceAnimation(
@@ -2689,8 +2816,10 @@ function triggerResourceAnimation(
     : deferredResolved ? ((newState.lastDiceRoll?.[0] ?? 0) + (newState.lastDiceRoll?.[1] ?? 0))
     : undefined;
   const animateDiceProd = ((isDice && !rollDeferred) || deferredResolved) && prodTotal !== undefined && prodTotal !== 7;
-  const ckProd = (animateDiceProd && ck) ? computeCkProduction(newState, prodTotal!) : null;
-  const baseProd = (animateDiceProd && !ck) ? computeDiceProduction(newState, prodTotal!) : null;
+  const productionState = { ...newState, bank: oldState.bank };
+  if (oldState.commodityBank) productionState.commodityBank = oldState.commodityBank;
+  const ckProd = (animateDiceProd && ck) ? computeCkProduction(productionState, prodTotal!) : null;
+  const baseProd = (animateDiceProd && !ck) ? computeDiceProduction(productionState, prodTotal!) : null;
 
   const MAX_PER_PLAYER = 8; // スマホで重くならないよう1人あたりの上限（商品分を見込み少し増やす）
   // 蛮族襲来の全画面演出が出ている間は、それが消えて盤面が見えてから飛ばす（被り防止）。
@@ -2713,8 +2842,10 @@ function triggerResourceAnimation(
       // 増分だけ札裏トークンで飛ばす（種類は秘匿のまま「何枚得たか」を全員に見せる）。
       const c0 = getBoardCenter();
       const exact: Array<{ img: string; n: number }> = [];
-      for (const { r, n } of handDiffGains(oldState, newState, pid)) exact.push({ img: RES_FLY_IMG[r], n });
-      for (const { c, n } of commodityDiffGains(oldState, newState, pid)) exact.push({ img: COM_FLY_IMG[c], n });
+      if (pid === selfPlayerId()) {
+        for (const { r, n } of handDiffGains(oldState, newState, pid)) exact.push({ img: RES_FLY_IMG[r], n });
+        for (const { c, n } of commodityDiffGains(oldState, newState, pid)) exact.push({ img: COM_FLY_IMG[c], n });
+      }
       if (exact.length > 0) {
         for (const e of exact) flyables.push({ img: e.img, origin: c0, n: e.n });
       } else {
@@ -2778,10 +2909,7 @@ function triggerProgressCardAnimation(oldState: GameState, newState: GameState):
       any = true;
     }
   }
-  // 保留フェーズ（都市格下げ/進歩カード捨て）へ入る時はゲートしない。次は「ロール」ではなく
-  // 「解決操作」なので待たせる必要がなく、待たせると解決が固まって見える原因になる。
-  const pendingPhase = newState.turnPhase === 'CITY_DOWNGRADE' || newState.turnPhase === 'PROGRESS_DISCARD';
-  if (any && !pendingPhase) holdResourceAnimating(delay + RES_FLY_MS + 120);
+  if (any) holdResourceAnimating(delay + RES_FLY_MS + 120);
 }
 
 // 騎士と商人: 誰かが進歩カードを手に入れたら「○○がカードを手に入れた」と盤面へ全体通知する。
@@ -2793,12 +2921,14 @@ function maybeNoticeProgressCardGain(prevState: GameState, newState: GameState):
   if (!isCk(newState)) return;
   const gainers: string[] = [];
   for (const pid of newState.playerOrder) {
-    const before = prevState.players[pid]?.progressCardCount ?? prevState.players[pid]?.progressCards?.length ?? 0;
-    const after = newState.players[pid]?.progressCardCount ?? newState.players[pid]?.progressCards?.length ?? 0;
-    if (after > before) gainers.push(newState.players[pid]?.name ?? pid);
+    const name = newState.players[pid]?.name ?? pid;
+    const points = (newState.players[pid]?.progressVP ?? 0) - (prevState.players[pid]?.progressVP ?? 0);
+    const drawn = progressHandCount(newState, pid) - progressHandCount(prevState, pid);
+    if (points > 0) gainers.push(`${name} が勝利点カードを公開（+${points}点）`);
+    if (drawn > 0) gainers.push(`${name} が進歩カードを${drawn}枚獲得`);
   }
   if (gainers.length === 0) return;
-  const msg = `🎴 ${gainers.join('・')} がカードを手に入れた`;
+  const msg = gainers.join('／');
   const delay = pendingOverlayDelay();
   if (delay > 0) window.setTimeout(() => showBoardNotice(msg, '#c9a227'), delay + 120);
   else showBoardNotice(msg, '#c9a227');
@@ -2807,19 +2937,31 @@ function maybeNoticeProgressCardGain(prevState: GameState, newState: GameState):
 // 進歩カードを使用した瞬間、盤面中央へそのカードを大きく短時間表示する（何を使ったか分かりやすく）。
 // 札種は公開情報 newState.lastProgressPlay から特定する（使うと全員に種類が分かる）。LAN では
 // 使用者の手札が秘匿され prevState から札種を引けないため、この公開フィールドが他プレイヤー表示に必須。
-function showPlayedProgressCard(prevState: GameState, newState: GameState, action: Action | undefined): void {
-  if (!action || action.type !== 'PLAY_PROGRESS') return;
+function showPlayedCard(prevState: GameState, newState: GameState, action: Action | undefined): void {
+  if (!action) return;
   if (fxSpeed() === 'instant' || prefersReducedMotion()) return;
-  const actor = prevState.playerOrder[prevState.currentPlayerIndex];
-  if (!actor) return;
-  // 札種の特定（優先順）:
-  //  1. action.cardType … 送信側が載せた公開情報（LANで他プレイヤーでも常に分かる・サーバ更新不要）
-  //  2. newState.lastProgressPlay … サーバが刻む公開フィールド（サーバ更新時のフォールバック）
-  //  3. prevState の使用者手札 … 単一端末/自分の手番（自分の札は公開）のフォールバック
-  const cardType = action.cardType
-    ?? (newState.lastProgressPlay?.playerId === actor ? newState.lastProgressPlay.cardType : undefined)
-    ?? prevState.players[actor]?.progressCards?.find(c => c.id === action.cardId)?.type;
-  if (!cardType) return;
+  const actor = actingPlayer(prevState);
+  const playerName = newState.players[actor]?.name ?? actor;
+  let name: string;
+  let art: string;
+  let description: string;
+  if (action.type === 'PLAY_PROGRESS') {
+    const cardType = newState.lastProgressPlay?.cardType
+      ?? prevState.players[actor]?.progressCards?.find(c => c.id === action.cardId)?.type;
+    if (!cardType) return;
+    name = PROGRESS_CARD_NAME[cardType];
+    art = ASSETS.progressCard[cardType] ?? ASSETS.cardBack.politics;
+    description = PROGRESS_CARD_DESC[cardType];
+  } else {
+    switch (action.type) {
+      case 'PLAY_KNIGHT': name = '騎士'; art = ASSETS.knight.basic; description = '盗賊を移動してカードを奪う'; break;
+      case 'PLAY_ROAD_BUILDING': name = '街道建設'; art = ASSETS.action.road; description = '街道を最大2本、無料で置く'; break;
+      case 'PLAY_YEAR_OF_PLENTY': name = '発見'; art = RES_FLY_IMG.grain; description = '銀行から資源を取る'; break;
+      case 'PLAY_MONOPOLY': name = '独占'; art = RES_FLY_IMG[action.resource]; description = '指定した資源を相手全員から集める'; break;
+      case 'BUY_DEV_CARD': name = '発展カードを購入'; art = ASSETS.cardBack.politics; description = '山札から伏せたカードを1枚'; break;
+      default: return;
+    }
+  }
   const host = document.getElementById('board-area');
   if (!host) return;
   document.getElementById('played-progress')?.remove();
@@ -2827,19 +2969,95 @@ function showPlayedProgressCard(prevState: GameState, newState: GameState, actio
   wrap.id = 'played-progress';
   const img = document.createElement('img');
   img.className = 'played-progress-img';
-  img.src = ASSETS.progressCard[cardType] ?? ASSETS.cardBack.politics;
-  img.alt = PROGRESS_CARD_NAME[cardType];
+  img.src = art;
+  img.alt = name;
   img.draggable = false;
   const cap = document.createElement('div');
   cap.className = 'played-progress-cap';
-  cap.textContent = `📜 ${PROGRESS_CARD_NAME[cardType]}`;
+  cap.textContent = `${playerName}　${name}`;
+  const detail = document.createElement('div');
+  detail.className = 'played-effect-desc';
+  detail.textContent = description;
+  cap.appendChild(detail);
   wrap.append(img, cap);
   host.appendChild(wrap);
-  setTimeout(() => { wrap.classList.add('out'); }, PROGRESS_CARD_FX_MS - 450);
-  setTimeout(() => wrap.remove(), PROGRESS_CARD_FX_MS);
-  // CPUが進歩カードを使った時は、このカード表示が見えてから次手へ進ませる（演出スキップ防止）。
-  // PLAY_PROGRESS はダイス演出を挟まないため、ゲートしないと aiDelayMs(最速30ms)で即次手に進む。
-  holdResourceAnimating(PROGRESS_CARD_FX_MS);
+  const duration = action.type === 'BUY_DEV_CARD' ? 900 : PROGRESS_CARD_FX_MS;
+  setTimeout(() => { wrap.classList.add('out'); }, duration - 450);
+  setTimeout(() => wrap.remove(), duration);
+  holdResourceAnimating(duration);
+}
+
+// 伏せ札の種類や金・補給で選んだ資源は出さず、公開盤面と手札の枚数から結果を伝える。
+function announcePublicAction(before: GameState, after: GameState, action?: Action): void {
+  const actor = actingPlayer(before);
+  const name = after.players[actor]?.name ?? actor;
+  const props: Partial<Record<Action['type'], string>> = {
+    BUILD_KNIGHT: '騎士を配置', BUILD_CITY: '都市を建設',
+    BUILD_SETTLEMENT: '開拓地を建設', BUY_DEV_CARD: '発展カードを1枚獲得',
+  };
+  if (!action) return;
+  if (action.type === 'BUILD_SETTLEMENT' && after.vertices[action.vertexId]?.building?.type === 'city') {
+    showBoardNotice(`${name} が初期都市を配置`, PLAYER_HEX[actor]);
+  } else if (props[action.type]) {
+    showBoardNotice(`${name} が${props[action.type]}`, PLAYER_HEX[actor]);
+  } else if (action.type === 'CHOOSE_GOLD' && before.droughtAid?.pending.includes(action.playerId)) {
+    showBoardNotice(`${after.players[action.playerId]?.name ?? ''} が補給で資源を1枚獲得`);
+  } else if (action.type === 'PLAY_YEAR_OF_PLENTY' || action.type === 'PLAY_MONOPOLY') {
+    const count = totalCardsOf(after, actor) - totalCardsOf(before, actor);
+    showBoardNotice(`${name} の「${action.type === 'PLAY_MONOPOLY' ? '独占' : '発見'}」で資源${Math.max(count, 0)}枚を獲得`);
+  } else if (action.type === 'PLAY_PROGRESS') {
+    const type = after.lastProgressPlay?.cardType;
+    if (!type) return;
+    const effect: string[] = [];
+    const n = totalCardsOf(after, actor) - totalCardsOf(before, actor);
+    if (n > 0) effect.push(`手札が${n}枚増加`);
+    else if (n < 0) effect.push(`手札が${-n}枚減少`);
+    if (type === 'merchant' && after.merchant?.playerId === actor) effect.push('商人を配置');
+    if (type === 'merchant_fleet') effect.push('指定の種類を2:1で交易');
+    if (type === 'alchemist') effect.push('次の出目を指定');
+    if (type === 'inventor' && Object.values(after.tiles).some(t => t.number !== before.tiles[t.id]?.number)) effect.push('数字チップを交換');
+    if (type === 'spy') {
+      const target = before.playerOrder.find(p => p !== actor
+        && progressHandCount(after, p) < progressHandCount(before, p));
+      if (target) effect.push(`${after.players[target]?.name ?? target} から進歩カード1枚`);
+    }
+    if (type === 'saboteur') {
+      const discarded = before.playerOrder.filter(p => p !== actor).reduce((sum, p) =>
+        sum + Math.max(0, totalCardsOf(before, p) - totalCardsOf(after, p)), 0);
+      if (discarded > 0) effect.push(`相手が合計${discarded}枚捨てた`);
+    }
+    if (type === 'medicine' && Object.values(after.vertices).some(v =>
+      v.building?.type === 'city' && before.vertices[v.id]?.building?.type === 'settlement')) effect.push('開拓地を都市化');
+    if (type === 'engineer' && Object.values(after.vertices).some(v =>
+      v.building?.wall && !before.vertices[v.id]?.building?.wall)) effect.push('城壁を設置');
+    if (type === 'smith' || type === 'warlord') {
+      const changed = Object.values(after.vertices).filter(v => v.knight?.playerId === actor &&
+        (type === 'smith' ? v.knight.strength !== before.vertices[v.id]?.knight?.strength
+          : v.knight.active && !before.vertices[v.id]?.knight?.active)).length;
+      if (changed > 0) effect.push(`騎士${changed}体を${type === 'smith' ? '強化' : '活動状態に'}`);
+    }
+    if ((type === 'deserter' || type === 'intrigue') && Object.values(before.vertices).some(v =>
+      v.knight && v.knight.playerId !== after.vertices[v.id]?.knight?.playerId)) effect.push('騎士の配置が変化');
+    if (type === 'diplomat' && Object.values(before.edges).some(e => e.road && !after.edges[e.id]?.road)) effect.push('街道を撤去');
+    if (type === 'bishop' && Object.values(after.tiles).some(t => t.hasRobber !== before.tiles[t.id]?.hasRobber)) effect.push('盗賊を移動');
+    if (type === 'crane') {
+      const levels = after.players[actor]?.improvements;
+      const previous = before.players[actor]?.improvements;
+      const track = (['trade', 'politics', 'science'] as const).find(t => (levels?.[t] ?? 0) > (previous?.[t] ?? 0));
+      if (track) effect.push(`${CK_TRACK_NAME[track]}をLv${levels?.[track]}に改善`);
+    }
+    if (type === 'commercial_harbor') {
+      const goods = comCountOf(after, actor) - comCountOf(before, actor);
+      if (goods > 0) effect.push(`資源と交易品を${goods}回交換`);
+    }
+    if (type === 'road_building_progress' && after.roadBuildingRoadsRemaining > 0) effect.push('無料の街道を選択');
+    if (after.players[actor]?.progressVP !== before.players[actor]?.progressVP) effect.push('公開勝利点 +1');
+    showBoardNotice(`${name} の「${PROGRESS_CARD_NAME[type]}」${effect.length ? `　${effect.join('・')}` : '　公開結果の変化なし'}`);
+  }
+}
+
+function progressHandCount(s: GameState, pid: PlayerId): number {
+  return s.players[pid]?.progressCardCount ?? s.players[pid]?.progressCards?.length ?? 0;
 }
 
 // 自分のプレイヤーID（LAN=viewer、単一端末=human）。手番強調・得点演出の基準。
@@ -3229,7 +3447,11 @@ function showBarbarianAttackOverlay(result?: DiceEventInfo['attackResult']): voi
   // 最速(instant)では襲来演出も短くしてテンポ優先（出すが長くは止めない）。普通/速いは従来どおり。
   const overlayMs = fxSpeed() === 'instant' ? 1500 : BARB_OVERLAY_MS;
   barbarianOverlayClearAt = (typeof performance !== 'undefined' ? performance.now() : 0) + overlayMs;
-  setTimeout(() => { ov.remove(); barbarianOverlayClearAt = 0; }, overlayMs);
+  const version = presentationVersion;
+  setTimeout(() => {
+    ov.remove();
+    if (version === presentationVersion) barbarianOverlayClearAt = 0;
+  }, overlayMs);
   // CPUの次手も、この全画面演出が消えるまで待たせる（演出スキップ防止）。ダイスの finishAll は
   // 演出より早く来る(約4.6s)ため、ここでゲートしないとCPUが襲来挿絵の途中で次へ進んでしまう。
   holdResourceAnimating(overlayMs);
@@ -3377,59 +3599,83 @@ function playDiceRoll(d1: number, d2: number, eventInfo: DiceEventInfo | null, o
 // dispatch / applyNetState 共通: 状態遷移後の演出
 // ============================================================
 
-// 状態更新後の「見せる」処理本体（CPU/交易のスケジューリングは含まない）。
-// redraw → 盗賊スライド → 7のSE → 産出ハイライト → 資源/VP/手番演出、を再現する。
-// dispatch（ローカル）と applyNetState（LAN）の両方から呼び、演出のドリフトを防ぐ。
-// ROLL_DICE ではこの関数自体が runWithDiceAnim 経由でダイス停止後に呼ばれる。つまり
-// 手札カウントの再描画(redraw)と資源アニメは「出目が止まってから」まとめて起こる
-// （ローカル/LAN とも同経路）。演出中の早出しを防ぐため、他経路の redraw も
-// diceAnimating 中はスキップする（onViewportChange 参照）。
+// エンジンの結果は確定済み。画面だけ、カード提示 → 効果 → 配布・略奪 → 手札更新の順に進める。
+// LANの後続配信とローカルのCPUも、この表示が終わるまで待つ。
 function runTransitionFx(
   prevState: GameState,
   action: Action | undefined,
   diceTotal: number | undefined,
   robberFromTile: string | undefined,
+  onDone: () => void,
 ): void {
   diceAnimating = false;
-  // 相手選択の前にプレビューで既にコマを移動先へ動かしている場合、確定時の再スライドは抑止する。
-  const previewedMove = robberPreviewedTile != null && (action?.type === 'MOVE_ROBBER' || action?.type === 'MOVE_PIRATE') && robberPreviewedTile === action.tileId;
+  const previewedMove = action?.type === 'MOVE_ROBBER' && robberPreviewedTile === action.tileId;
   robberPreviewedTile = null;
-  redraw();
-  if (action?.type === 'MOVE_ROBBER' && robberFromTile) {
-    if (!previewedMove) animateRobberMove(robberFromTile, action.tileId);
-    // 略奪が成立（被害者の手札が1枚減った）なら、伏せカードが被害者→略奪者へ飛ぶ。
-    // 資源の種類は出さない（秘匿）。盗賊の着地後に少し遅らせて見せる。
-    const victim = action.stealFromPlayerId;
-    const actor = prevState.playerOrder[prevState.currentPlayerIndex];
-    if (victim && actor && totalCardsOf(prevState, victim) > totalCardsOf(state, victim)) {
-      setTimeout(() => animateStealCard(victim, actor), 580);
+  presentingEffects = true;
+  uiDiv.inert = true;
+  const finish = (): void => {
+    presentingEffects = false;
+    uiDiv.inert = false;
+    redraw();
+    maybeNoticeProgressCardGain(prevState, state);
+    const buildMs = animateBuildPlacement(action);
+    triggerVpGainEffects(prevState, state);
+    maybeYourTurnCue(prevState, state);
+    maybeScrollToTradeOffer(prevState, state);
+    maybeNoticeCityDowngrade(prevState, state);
+    maybeNoticeRobberMove(prevState, state);
+    announcePublicAction(prevState, state, action);
+    const complete = (): void => {
+      presentingEffects = false;
+      uiDiv.inert = false;
+      if (state.phase === 'GAME_OVER' && prevState.phase !== 'GAME_OVER' && state.winner) {
+        playSE('victory');
+        showVictoryOverlay(state.winner, action?.type ?? 'DECLARE_VICTORY');
+      }
+      onDone();
+    };
+    if (buildMs > 0) {
+      presentingEffects = true;
+      uiDiv.inert = true;
+      holdResourceAnimating(buildMs);
     }
+    afterResourceAnimation(complete);
+  };
+  const distribute = (): void => {
+    if (action?.type === 'ROLL_DICE' && diceTotal !== undefined && diceTotal !== 7) {
+      highlightProducingTiles(diceTotal);
+    }
+    triggerResourceAnimation(prevState, state, action, diceTotal);
+    afterResourceAnimation(finish);
+  };
+
+  if (action?.type === 'MOVE_ROBBER' && robberFromTile && fxSpeed() !== 'instant' && !prefersReducedMotion()) {
+    if (!previewedMove && robberFromTile !== action.tileId) {
+      animateRobberMove(robberFromTile, action.tileId);
+      holdResourceAnimating(580);
+    }
+    afterResourceAnimation(() => {
+      const victim = action.stealFromPlayerId;
+      const actor = actingPlayer(prevState);
+      if (victim && totalCardsOf(prevState, victim) > totalCardsOf(state, victim)) {
+        // 盗賊の着地だけ先に描画し、手札は伏せカードが届くまで維持する。
+        renderBoard(svgBoard, state, { viewport: boardViewport, ...(state.piratePosition ? { piratePosition: state.piratePosition } : {}) });
+        animateStealCard(victim, actor);
+        holdResourceAnimating(740);
+      }
+      afterResourceAnimation(finish);
+    });
+    return;
   }
-  // 7（盗賊）が出た瞬間: 専用の不穏SE。捨て札フェーズなら警告SEも（少し遅らせて重複回避）。
   if (action?.type === 'ROLL_DICE' && diceTotal === 7) {
     playSE('sevenRoll');
-    if (state.phase === 'MAIN' && state.turnPhase === 'DISCARD') {
-      setTimeout(() => playSE('discardWarn'), 360);
-    }
+    if (state.turnPhase === 'DISCARD') playSE('discardWarn');
   }
-  // 7以外: 産出タイルを強調して「どのタイルから資源が出たか」を分かりやすく
-  if (action?.type === 'ROLL_DICE' && diceTotal !== undefined && diceTotal !== 7) {
-    highlightProducingTiles(diceTotal);
-  }
-  triggerResourceAnimation(prevState, state, action, diceTotal);
-  triggerProgressCardAnimation(prevState, state);
-  maybeNoticeProgressCardGain(prevState, state);
-  showPlayedProgressCard(prevState, state, action);
-  animateBuildPlacement(action);
-  triggerVpGainEffects(prevState, state);
-  maybeYourTurnCue(prevState, state);
-  maybeScrollToTradeOffer(prevState, state);
-  maybeNoticeCityDowngrade(prevState, state);
-  maybeNoticeRobberMove(prevState, state);
-  // 発明家: 数字入替が成立したら「効いた」ことを明示（数字トークンが入れ替わるだけで気づきにくいため）。
-  if (action?.type === 'PLAY_PROGRESS' && action.choice?.inventorTiles) {
-    showBoardNotice('🔄 タイルの数字を入れ替えました', '#7fb0ff');
-  }
+  showPlayedCard(prevState, state, action);
+  afterResourceAnimation(() => {
+    triggerProgressCardAnimation(prevState, state);
+    afterResourceAnimation(distribute);
+  });
 }
 
 // 騎士と商人: 蛮族敗北で自分（LAN=viewer/ローカル=人間）が都市格下げ対象になったら、
@@ -3440,13 +3686,9 @@ function maybeNoticeCityDowngrade(prevState: GameState, newState: GameState): vo
   const amPending = (s: GameState): boolean =>
     s.turnPhase === 'CITY_DOWNGRADE' && (s.pendingCityDowngrade ?? []).includes(me);
   if (!amPending(newState) || amPending(prevState)) return;
-  const gen = gameGeneration;
-  // 襲来オーバーレイ(約2.6s)が消えてから案内（重ならないように）。
-  setTimeout(() => {
-    if (gen !== gameGeneration || !state || !amPending(state)) return;
-    showBoardNotice('⚔ 盤面で光っている自分の都市をタップして格下げ', '#ff8a5a');
-    scrollToBoard();
-  }, 2700);
+  // 呼び出しは襲来演出と手札の表示更新が終わった後。
+  showBoardNotice('⚔ 盤面で光っている自分の都市をタップして格下げ', '#ff8a5a');
+  scrollToBoard();
 }
 
 // 7のロール／騎士カード／強盗追い払いの後、ROBBER フェーズに入ったら、移動するのが自分（LAN=viewer/
@@ -3463,35 +3705,43 @@ function maybeNoticeRobberMove(prevState: GameState, newState: GameState): void 
 
 // 建設フィードバック(C-4): 開拓地/都市はスケールインのポップ、道は辺をなぞる描画。
 // redraw 後に該当要素へ一時クラスを付けて CSS アニメで見せる（reduced-motion/instantは省略）。
-function animateBuildPlacement(action: Action | undefined): void {
-  if (!action || fxSpeed() === 'instant' || prefersReducedMotion()) return;
-  if (action.type === 'BUILD_SETTLEMENT' || action.type === 'BUILD_CITY') {
+function animateBuildPlacement(action: Action | undefined): number {
+  if (!action || fxSpeed() === 'instant' || prefersReducedMotion()) return 0;
+  if (action.type === 'BUILD_SETTLEMENT' || action.type === 'BUILD_CITY' || action.type === 'BUILD_KNIGHT') {
     const g = document.querySelector(`#board [data-vertex-id="${action.vertexId}"]`) as SVGGElement | null;
-    if (!g) return;
+    if (!g) return 0;
     g.classList.add('just-built');
     setTimeout(() => g.classList.remove('just-built'), 650);
+    return 650;
   } else if (action.type === 'BUILD_ROAD') {
     const line = document.querySelector(`#board [data-road-edge-id="${action.edgeId}"]`) as SVGLineElement | null;
-    if (!line) return;
+    if (!line) return 0;
     line.classList.add('road-draw');
     setTimeout(() => line.classList.remove('road-draw'), 600);
   }
+  return 0;
 }
 
 // ROLL_DICE ならダイス演出（赤・黄・イベントの3個＋CKの抽選/蛮族パネル）を見せてから finish。
 // 交易と蛮族「イベントカード」ではダイスは箱に戻っている＝カードめくり演出に差し替える。
 function runWithDiceAnim(action: Action | undefined, prevState: GameState, finish: () => void): void {
+  const version = presentationVersion;
+  const onDone = (): void => {
+    if (version === presentationVersion) finish();
+  };
   if (action?.type === 'ROLL_DICE' && state.tbEventCards && state.tbLastEventCard) {
     diceAnimating = true;
+    uiDiv.inert = true;
     _diceAnimStart = (typeof performance !== 'undefined' ? performance.now() : 0);
-    playTbEventCardReveal(state.tbLastEventCard, state.tbNewYearRebuilt === true, finish);
+    playTbEventCardReveal(state.tbLastEventCard, state.tbNewYearRebuilt === true, onDone);
   } else if (action?.type === 'ROLL_DICE' && state.lastDiceRoll) {
     diceAnimating = true;
+    uiDiv.inert = true;
     _diceAnimStart = (typeof performance !== 'undefined' ? performance.now() : 0);
     const [d1, d2] = state.lastDiceRoll;
-    playDiceRoll(d1, d2, buildDiceEventInfo(prevState, state), finish);
+    playDiceRoll(d1, d2, buildDiceEventInfo(prevState, state), onDone);
   } else {
-    finish();
+    onDone();
   }
 }
 
@@ -3581,6 +3831,7 @@ function scrollToBoard(): void {
 }
 
 function dispatch(action: Action): void {
+  if (diceAnimating || presentingEffects) return;
   // 騎士と商人: 人間が「商人/発明家」を使う時は自動でなく盤面でタイルを選ばせる。
   if (action.type === 'PLAY_PROGRESS' && !diceAnimating) {
     const ppid = currentPid(state);
@@ -3725,8 +3976,6 @@ function dispatch(action: Action): void {
     if (state.phase === 'GAME_OVER' && prevState.phase !== 'GAME_OVER') {
       if (cpuWatchdog) { clearTimeout(cpuWatchdog); cpuWatchdog = null; }
       if (humanTradeTimer) { clearTimeout(humanTradeTimer); humanTradeTimer = null; }
-      playSE('victory');
-      if (state.winner) showVictoryOverlay(state.winner, action.type);
     }
 
     // リソース獲得アニメーション用のダイス目（ROLL_DICE のみ）
@@ -3826,15 +4075,15 @@ function dispatch(action: Action): void {
     const gen = gameGeneration;
     const finish = (): void => {
       if (gen !== gameGeneration) return;
-      runTransitionFx(prevState, action, diceTotal, robberFromTile);
-      // 交易提案後は CPU ターゲットが自動応答 / CPU起案時は人間の応答を待つ
-      if (action.type === 'OFFER_TRADE' || action.type === 'RESPOND_TRADE') {
-        scheduleCpuTradeResponse();
-        scheduleCpuInitiatorConfirm();
-        scheduleHumanTradeAutoReject(); // 人間ターゲットの自動拒否/タイムアウト
-      } else {
-        scheduleAiTurn();
-      }
+      runTransitionFx(prevState, action, diceTotal, robberFromTile, () => {
+        if (action.type === 'OFFER_TRADE' || action.type === 'RESPOND_TRADE') {
+          scheduleCpuTradeResponse();
+          scheduleCpuInitiatorConfirm();
+          scheduleHumanTradeAutoReject();
+        } else {
+          scheduleAiTurn();
+        }
+      });
     };
     runWithDiceAnim(action, prevState, finish);
   } catch (err) {
@@ -3845,10 +4094,12 @@ function dispatch(action: Action): void {
 
 function setBuildMode(mode: BuildMode): void {
   buildMode = mode;
-  // 建設モードに入ったら横持ちシートは畳み、盤面へ自動スクロール（操作対象を必ず見せる）。
-  // 解除('idle')やトグルOFFでは動かさない。setBuildMode の呼び出し元は人間のUIボタンと
-  // dispatch の進歩カード/メトロポリス割込みのみ（CPUは通らない）なので人間操作時だけ働く。
+  // 建設モードに入ったらシートは畳み、盤面へ自動スクロール（操作対象を必ず見せる）。
+  // 解除('idle')に戻ったら向きごとの既定へ戻す（縦持ちは開＝盤面と操作を同時に見せる）。
+  // setBuildMode の呼び出し元は人間のUIボタンと dispatch の進歩カード/メトロポリス割込みのみ
+  // （CPUは通らない）なので人間操作時だけ働く。
   if (mode !== 'idle') { landscapeSheetUserOpen = false; scrollToBoard(); }
+  else landscapeSheetUserOpen = null;
   // モード変更で仮置きプレビューは破棄（別の建設物を選び直したとみなす）。
   if (uiPhase.type === 'placePreview') uiPhase = { type: 'idle' };
   // 船移動モード以外へ移ったら選択中の移動元を解除。
@@ -3869,7 +4120,7 @@ function setMoveShipFrom(eid: string | null): void {
 // 配置（建設）が可能な局面か。仮置きプレビューの有効/破棄判定に使う。
 function isPlaceablePhase(s: GameState): boolean {
   if (s.phase === 'SETUP_FORWARD' || s.phase === 'SETUP_BACKWARD') return s.setupSubPhase != null;
-  return s.phase === 'MAIN' && s.turnPhase === 'TRADE_BUILD';
+  return s.phase === 'MAIN' && (isBuildPhase(s) || isFreeRoadPhase(s));
 }
 
 // バーを辺の画面位置（無ければ盤面下端中央）に合わせて配置する。
@@ -4280,6 +4531,16 @@ function updateZoomControls(): void {
 // 飛行中の一時演出ノード（ダイス/資源/盗賊/略奪/得点ポップ/手番トースト）を掃除する。
 // ゲーム開始・ホーム復帰時に呼び、前ゲームの残骸が次画面に残らないようにする。
 function clearTransientFx(): void {
+  presentationVersion++;
+  presentingEffects = false;
+  diceAnimating = false;
+  resourceAnimating = false;
+  _resAnimEndAt = 0;
+  barbarianOverlayClearAt = 0;
+  if (_resAnimTimer != null) clearTimeout(_resAnimTimer);
+  _resAnimTimer = null;
+  uiDiv.inert = false;
+  document.getElementById('board-area')?.classList.remove('robber-sliding');
   document
     .querySelectorAll('.dice-roll-overlay, .dice-board-dim, .dice-color-wash, .res-fly, .robber-fly, .steal-card, .badge-fly, .vp-pop, .bonus-pop, #turn-toast, #board-notice, #played-progress, #barbarian-attack')
     .forEach(n => n.remove());
@@ -4291,13 +4552,13 @@ function clearTransientFx(): void {
 
 // 現在の手番プレイヤーID。
 function currentPid(s: GameState): PlayerId {
-  return s.playerOrder[s.currentPlayerIndex]!;
+  return actingPlayer(s);
 }
 
 // 盤面クリック（配置・盗賊）を受け付けてよいか。LAN=自分の手番のみ、ローカル=人間の手番のみ。
 // startGame / startLanGame のどちらで登録されても同一の述語で両モードを判定する。
 function boardCanAct(): boolean {
-  if (!state) return false;
+  if (!state || diceAnimating || presentingEffects) return false;
   // 騎士と商人: 都市格下げは多人数解決。対象（LAN=viewer/ローカル=人間）は手番外でも盤面操作可。
   if (state.turnPhase === 'CITY_DOWNGRADE') {
     const pending = state.pendingCityDowngrade ?? [];
@@ -4309,6 +4570,13 @@ function boardCanAct(): boolean {
     const pending = state.tbPendingEventDamage ?? [];
     if (netMode) return viewerPlayerId != null && pending.includes(viewerPlayerId);
     return pending.some(p => state.players[p]?.type === 'human');
+  }
+  // 5〜6人用拡張の特別建設フェイズ: 手番外の「待ち行列の先頭」が盤面を操作して建設する。
+  if (state.turnPhase === 'SPECIAL_BUILD') {
+    const head = state.sbpQueue?.[0];
+    if (!head) return false;
+    if (netMode) return viewerPlayerId != null && viewerPlayerId === head;
+    return state.players[head]?.type === 'human';
   }
   if (netMode) return viewerPlayerId != null && viewerPlayerId === currentPid(state);
   return state.players[currentPid(state)]?.type === 'human';
@@ -4335,7 +4603,7 @@ function startLanGame(initial: GameState, viewerId: PlayerId, client: LanClient)
   state = initial;
   buildMode = 'idle';
   uiPhase = { type: 'idle' };
-  landscapeSheetUserOpen = false;
+  landscapeSheetUserOpen = null;   // 向きごとの既定に戻す
   diceAnimating = false;
   clearTransientFx();
   pendingNetStates = [];
@@ -4430,8 +4698,17 @@ function showReconnecting(message?: string): void {
     quit.type = 'button';
     quit.textContent = 'やめる';
     quit.addEventListener('click', () => {
-      if (!window.confirm('対戦から抜けてホームに戻りますか？（この対局には戻れなくなります）')) return;
-      abandonNetGame();
+      // OS標準ダイアログは世界観を壊すので、盤面配置と同じ自作の確認シートを使う。
+      showConfirmSheet({
+        title: '対戦から抜ける？',
+        lines: [
+          { icon: icon('alert'), text: 'この対局には戻れなくなります（席は失われます）', tone: 'lose' },
+          { text: '再接続を続けたい場合は「やめる」を選んでください', tone: 'note' },
+        ],
+        okLabel: '抜けてホームへ',
+        danger: true,
+        onOk: abandonNetGame,
+      });
     });
     el.append(txt, retry, quit);
     document.body.appendChild(el);
@@ -4529,6 +4806,7 @@ function handleNetMessage(msg: import('./net/protocol').ServerMessage): void {
       viewerPlayerId = msg.you;
       state = msg.state;
       pendingNetStates = []; // 正本を受け直したので保留中の旧配信は破棄
+      clearTransientFx();
       redraw();
       maybeScrollForMySetup(state); // 復帰時に自分のSETUP配置番なら盤面へスクロール
       break;
@@ -4607,7 +4885,8 @@ function playActionSE(action: Action): void {
     case 'ROLL_DICE':         playSE('dice'); break;
     case 'BUILD_ROAD':
     case 'BUILD_SETTLEMENT':
-    case 'BUILD_CITY':        playSE('build'); break;
+    case 'BUILD_CITY':
+    case 'BUILD_KNIGHT':      playSE('build'); break;
     case 'BUY_DEV_CARD':      playSE('devCard'); break;
     case 'PLAY_KNIGHT':
     case 'PLAY_ROAD_BUILDING':
@@ -4632,15 +4911,29 @@ function playActionSE(action: Action): void {
   }
 }
 
-// LAN: ダイス演出中に届いた後続のサーバ配信を一時保留するキュー。
+// LAN: 演出中に届いた後続のサーバ配信を一時保留するキュー。
 // 即時適用すると (1) 演出が打ち切られ手札が先に増えて見える、(2) 残った settle タイマーが
 // 古い prevState と最新 state を比較して VP ポップ等を二重再生する、ため演出終了後に順次適用する。
 let pendingNetStates: Array<{ action: Action | undefined; state: GameState }> = [];
+let drainingNetStates = false;
+
+function drainNetStates(): void {
+  if (drainingNetStates) return;
+  drainingNetStates = true;
+  try {
+    while (pendingNetStates.length > 0 && !diceAnimating && !presentingEffects) {
+      const next = pendingNetStates.shift()!;
+      applyNetState(next.action, next.state);
+    }
+  } finally {
+    drainingNetStates = false;
+  }
+}
 
 // LAN: サーバ配信の新 state を反映し、アクション種別に応じた演出を再現する。
 // ローカル applyAction は行わない（正本はサーバ）。CPU/ログ処理も走らせない。
 function applyNetState(action: Action | undefined, newState: GameState): void {
-  if (diceAnimating) {
+  if (diceAnimating || presentingEffects) {
     pendingNetStates.push({ action, state: newState });
     return;
   }
@@ -4650,12 +4943,6 @@ function applyNetState(action: Action | undefined, newState: GameState): void {
 
   // SE（dispatch と同じ対応）
   if (action) playActionSE(action);
-
-  // 勝利演出（GAME_OVER 遷移時）
-  if (state.phase === 'GAME_OVER' && prevState.phase !== 'GAME_OVER') {
-    playSE('victory');
-    if (state.winner && action) showVictoryOverlay(state.winner, action.type);
-  }
 
   const diceTotal = action?.type === 'ROLL_DICE' && state.lastDiceRoll
     ? state.lastDiceRoll[0] + state.lastDiceRoll[1]
@@ -4699,18 +4986,13 @@ function applyNetState(action: Action | undefined, newState: GameState): void {
   // 世代ガード: ダイス演出中のホーム復帰後に旧ゲームの演出を走らせない。
   runWithDiceAnim(action, prevState, () => {
     if (gen !== gameGeneration) return;
-    runTransitionFx(prevState, action, diceTotal, robberFromTile);
-    // 演出中に溜まった配信を順次適用（後続が ROLL_DICE なら再び演出に入りキューが続く）。
-    while (pendingNetStates.length > 0 && !diceAnimating) {
-      const next = pendingNetStates.shift()!;
-      applyNetState(next.action, next.state);
-    }
+    runTransitionFx(prevState, action, diceTotal, robberFromTile, drainNetStates);
   });
 }
 
 // LAN: クライアント操作をサーバへ送る（ローカル state は変更しない）。
 function netDispatch(action: Action): void {
-  if (diceAnimating) return;
+  if (diceAnimating || presentingEffects) return;
   if (!lanClient || !viewerPlayerId) return;
   // 切断中に押された操作は握りつぶさず、再接続を促す（「押しても無反応」を作らない）。
   // 復帰後はサーバの正本 state が配信されるので、ここで送らなくても盤面はズレない。
@@ -4773,7 +5055,7 @@ function startGame(cfg: HomeConfig): void {
   state = initGameState(cfg);
   buildMode = 'idle';
   uiPhase = { type: 'idle' };
-  landscapeSheetUserOpen = false;
+  landscapeSheetUserOpen = null;   // 向きごとの既定に戻す
   diceAnimating = false;
   clearTransientFx();
   cpuPlayerTradeOfferedThisTurn = false;
@@ -4811,7 +5093,7 @@ function returnToHome(): void {
   diceAnimating = false;
   clearTransientFx();
   // 横持ちボトムシートの状態をリセット
-  landscapeSheetUserOpen = false;
+  landscapeSheetUserOpen = null;   // 向きごとの既定に戻す
   document.body.classList.remove('lsheet-open');
 
   // LAN対戦の後片付け（接続を閉じてローカルモードへ戻す）

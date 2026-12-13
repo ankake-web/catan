@@ -167,8 +167,13 @@ export interface Harbor {
 
 // ---- プレイヤー ----
 
-export type PlayerId = 'player1' | 'player2' | 'player3' | 'player4';
-export type PlayerColor = 'red' | 'blue' | 'purple' | 'orange';
+// 5〜6人用拡張（公式）に合わせて6人まで。player5/player6 は拡張の追加2色（緑・茶）。
+export type PlayerId = 'player1' | 'player2' | 'player3' | 'player4' | 'player5' | 'player6';
+export interface ReliefOptions {
+  friendlyRobber?: boolean;
+  droughtAid?: boolean;
+}
+export type PlayerColor = 'red' | 'blue' | 'purple' | 'orange' | 'green' | 'brown';
 // 'neutral' = 交易と蛮族「Catan for Two」の中立プレイヤー（盤上のコマだけを持つ想像上のプレイヤー。
 // players には実体を持つが playerOrder に入らず、手番・生産・捨て札・勝利判定の対象外）。
 export type PlayerType = 'human' | 'ai' | 'neutral';
@@ -256,6 +261,7 @@ export type TurnPhase =
   | 'EVENT_STEAL'   // 交易と蛮族イベント「衝突/交易優位」: タイル保持者が奪う相手の選択待ち
   | 'EVENT_DAMAGE'  // 交易と蛮族イベント「地震」: 各自が損傷させる自分の道の選択待ち（多人数解決）
   | 'TB_NEUTRAL'  // 交易と蛮族「Catan for Two」: 手番プレイヤーが中立の道/開拓地を無償配置する待ち
+  | 'SPECIAL_BUILD' // 5〜6人用拡張: 特別建設フェイズ（手番外プレイヤーが左隣から順に建設のみ行う）
   | 'TRADE_BUILD' // 交易・建設
   | 'END';
 
@@ -344,6 +350,15 @@ export interface ScenarioRules {
    *  実プレイヤー2人＋中立プレイヤー2人（残り2色）。生産フェーズ×2回・建設のたび中立の道/開拓地を
    *  無償配置・trade token 経済（Forced Trade / Move Robber）。実プレイヤーは厳密に2人。 */
   catanForTwo?: boolean;
+  /** 5〜6人用拡張の盤（30ヘックス・港11・数字チップ28枚）を使うか（既定false）。 */
+  extension56?: boolean;
+  /** 5〜6人用拡張の「特別建設フェイズ」を有効化（既定false）。手番終了後、手番でないプレイヤーが
+   *  左隣から順に 街道/開拓地/都市の建設・発展カード購入のみ行える。交易（銀行・港・プレイヤー間）は不可。 */
+  specialBuildPhase?: boolean;
+  /** 騎士と商人の5〜6人拡張「1番の城/2番の城」二重手番を有効化（既定false）。
+   *  1番の城のプレイヤーがダイスを振って通常の手番を行い、続けて2番の城（手番順に3つ隣）が
+   *  ダイス無しで行動する（交易はストックのみ・プレイヤー間交易は不可）。終了後は両マーカーが左隣へ移る。 */
+  ckCastleTurns?: boolean;
 }
 
 // 航海者 S5「忘れられた部族」/「宝島」: 海の辺に事前配置されるトークンの種別。
@@ -482,6 +497,12 @@ export interface GameState {
   noShips?: boolean;              // 船を一切使わない盤か（既定false。オアシス=true。海タイルはあるが船UIを出さない）
   strongestPorts?: boolean;       // 交易と蛮族「強き港」変種が有効か（既定false）。ScenarioRules から配線。
   friendlyRobber?: boolean;       // 交易と蛮族「親切な盗賊」変種が有効か（既定false）。ScenarioRules から配線。
+  droughtAid?: {
+    dryRolls: Partial<Record<PlayerId, number>>;
+    used: PlayerId[];
+    // GOLD の選択権には金タイル由来のものもあるため、補給分の受取人を区別する。
+    pending: PlayerId[];
+  };
 
   // ---- 交易と蛮族「イベントカード(Catan Event Cards)」変種（CN3089 p4-6） ----
   tbEventCards?: boolean;         // 変種が有効か（既定false）。ScenarioRules.eventCards から配線。
@@ -568,6 +589,19 @@ export interface GameState {
   // 騎士と商人: 進歩カードの手札上限(4・VPカード除外)を超えて引いたため、捨てる1枚を選ぶ必要が
   // あるプレイヤー。turnPhase==='PROGRESS_DISCARD' の間だけ非空。各自 DISCARD_PROGRESS で解決。
   pendingProgressDiscard?: PlayerId[];
+
+  // ---- 5〜6人用拡張 ----
+  // 特別建設フェイズが有効か（ScenarioRules.specialBuildPhase から配線・5人以上のときのみ）。
+  specialBuildPhase?: boolean;
+  // 特別建設フェイズ: まだ建設の機会を使っていないプレイヤーの待ち行列（手番プレイヤーの左隣から時計回り）。
+  // turnPhase==='SPECIAL_BUILD' の間だけ非空。先頭が現在の行動者で、PASS_SPECIAL_BUILD で1人ずつ消化する。
+  sbpQueue?: PlayerId[];
+  // 騎士と商人 5〜6人: 「1番の城/2番の城」の二重手番が有効か。
+  ckCastleTurns?: boolean;
+  // 騎士と商人 5〜6人: 「1番の城」を持つプレイヤーの playerOrder 上のインデックス。
+  ckCastle1Index?: number;
+  // 騎士と商人 5〜6人: 今どちらの城のターンか（1=ダイスを振る本手番 / 2=ダイス無しの連続手番）。
+  ckCastleRole?: 1 | 2;
 
   pendingTrade: PendingTrade | null;
   winner: PlayerId | null;
@@ -681,5 +715,7 @@ export type Action =
   | { type: 'CONFIRM_TRADE';       responderId: PlayerId }
   | { type: 'CANCEL_TRADE' }
   | { type: 'FINISH_ROAD_BUILDING' }
+  // 5〜6人用拡張の特別建設フェイズ: 自分の建設機会を終える（次の待機者へ・最後なら次の手番へ）。
+  | { type: 'PASS_SPECIAL_BUILD'; playerId: PlayerId }
   | { type: 'END_TURN' }
   | { type: 'DECLARE_VICTORY' };

@@ -48,6 +48,12 @@ export const TILE_COUNTS: Record<TileType, number> = {
   sea: 0, gold: 0,
 };
 
+/** 5〜6人用拡張の地形タイル（計30枚 = 基本19 + 拡張11）。GP版説明書「セット内容」より。 */
+export const TILE_COUNTS_56: Record<TileType, number> = {
+  forest: 6, field: 6, pasture: 6, hill: 5, mountain: 5, desert: 2,
+  sea: 0, gold: 0,
+};
+
 // ---- 建設コスト ----
 
 /** 全リソースキーを含む ResourceHand を生成。省略キーは 0 として扱う。 */
@@ -135,9 +141,9 @@ export const PROGRESS_CARD_DESC: Record<ProgressCardType, string> = {
   medicine: '開拓地を都市に格上げ（通常より安い 麦1＋鉱石2 で）',
   printer: '即座に+1勝利点',
   road_building_progress: '道を2本まで無料で建設',
-  resource_monopoly: '各相手から最良の資源を2枚ずつ',
-  trade_monopoly: '各相手から最良の商品を1枚ずつ',
-  master_merchant: 'VP最多の相手から無作為に2枚',
+  resource_monopoly: '指定した資源を各相手から最大2枚ずつ受け取る',
+  trade_monopoly: '指定した交易品を各相手から最大1枚ずつ受け取る',
+  master_merchant: '自分より点数が高い相手1人から資源を最大2枚受け取る',
   commercial_harbor: '各相手と 自分の資源1⇄相手の商品1 を交換',
   merchant: '資源地形に商人を置く（+1VP・その資源2:1）',
   merchant_fleet: 'このターン、指定1種を2:1で交易',
@@ -158,6 +164,11 @@ export const BANK_INITIAL: ResourceHand = makeHand({
   wood: 19, brick: 19, wool: 19, grain: 19, ore: 19,
 });
 
+/** 5〜6人用拡張のバンク（各24枚 = 基本19 + 拡張5）。GP版説明書「④資源カード5種類 各5枚」より。 */
+export const BANK_INITIAL_56: ResourceHand = makeHand({
+  wood: 24, brick: 24, wool: 24, grain: 24, ore: 24,
+});
+
 // ---- 発展カード ----
 
 export const DEV_CARD_COUNTS: Record<DevCardType, number> = {
@@ -165,6 +176,19 @@ export const DEV_CARD_COUNTS: Record<DevCardType, number> = {
   road_building:   2,
   year_of_plenty:  2,
   monopoly:        2,
+  victory_point:   5,
+};
+
+/**
+ * 5〜6人用拡張の発展カード（計34枚 = 基本25 + 拡張9）。
+ * GP版説明書「⑤発展カード（計9枚）騎士カード6枚 / 進歩カード3種類 各1枚」より。
+ * → 騎士 14+6=20、街道建設・発見・独占 各 2+1=3、ポイントカード5（拡張に追加なし）。
+ */
+export const DEV_CARD_COUNTS_56: Record<DevCardType, number> = {
+  knight:         20,
+  road_building:   3,
+  year_of_plenty:  3,
+  monopoly:        3,
   victory_point:   5,
 };
 
@@ -302,7 +326,23 @@ export const HEX_DIRECTIONS: readonly AxialCoord[] = [
   { q:  0, r:  1 }, // 5: r+1      → 画面下   (S)
 ] as const;
 
-// 数字トークン配置（アルファベット順：2〜12、7除く）
+/**
+ * 基本セットの数字チップ（計18枚 = 19ヘックス − 砂漠1枚）。
+ * 内訳: 3,4,5,6,8,9,10,11 が各2枚 / 2,12 が各1枚（7は無い）。
+ * ※この配列は「数値の昇順」に並べただけの在庫リスト。実物チップ裏面のアルファベット順
+ *   （A=5, B=2, C=6, … の公式配置順）ではない。placeNumberTokens がシャッフルして配る。
+ */
 export const NUMBER_TOKENS: readonly number[] = [
   2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+];
+
+/**
+ * 5〜6人用拡張の数字チップ（計28枚 = 30ヘックス − 砂漠2枚）。
+ * GP版説明書「③数字チップ（計28枚）」: 3,4,5,6,8,9,10,11 が各3枚 / 2,12 が各2枚。
+ * ※拡張では基本セットのチップは使わず、この28枚だけを使う。
+ */
+export const NUMBER_TOKENS_56: readonly number[] = [
+  2, 2, 12, 12,
+  3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6,
+  8, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11,
 ];

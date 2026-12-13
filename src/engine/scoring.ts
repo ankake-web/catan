@@ -391,6 +391,10 @@ export function victoryTarget(state: GameState): number {
  * 満たしていれば winner と phase を更新した GameState を返す。
  */
 export function checkVictory(state: GameState, playerId: PlayerId): GameState {
+  // 5〜6人用拡張の特別建設フェイズは「他の人のターン」なので、ここで10点に達しても勝利できない。
+  // 公式（GP版 5〜6人用拡張・追加ルール）:「勝利宣言は自分のターンでしかできません。他の人のターンで
+  // 自分のポイントが10ポイント以上になったとしても、自分のターンを待たなければなりません。」
+  if (state.turnPhase === 'SPECIAL_BUILD') return state;
   // 航海者 S7「海賊の島々」: 自分の要塞を制圧 かつ victoryTarget(=10)以上で勝利。
   if (state.fortresses !== undefined) {
     const f = state.fortresses[playerId];

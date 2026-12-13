@@ -45,7 +45,10 @@ export function buildActionLog(
 ): LogEntry[] {
   const turn = next.globalTurnNumber;
   const nm = (pid: string): string => next.players[pid]?.name ?? prev.players[pid]?.name ?? pid;
-  const actor = prev.playerOrder[prev.currentPlayerIndex] ?? next.playerOrder[next.currentPlayerIndex] ?? '';
+  // 行動者。5〜6人用拡張の特別建設フェイズ中は手番プレイヤーではなく待ち行列の先頭が建てるので、
+  // その建設が手番プレイヤー名義で記録されないようにする。
+  const actor = (prev.turnPhase === 'SPECIAL_BUILD' ? prev.sbpQueue?.[0] : undefined)
+    ?? prev.playerOrder[prev.currentPlayerIndex] ?? next.playerOrder[next.currentPlayerIndex] ?? '';
   // 「自分」判定: viewerId 指定時はそのID、未指定時は human プレイヤー。
   const selfPid = viewerId ?? next.playerOrder.find(p => next.players[p]?.type === 'human');
   const isMe = (pid: string): boolean => pid === selfPid;
@@ -90,6 +93,13 @@ export function buildActionLog(
           if (after > before) drew.push(`${isMe(pid) ? 'あなた' : nm(pid)}×${after - before}`);
         }
         if (drew.length > 0) push(actor, 'DEV_CARD', `📜 進歩カード獲得: ${drew.join('　')}`);
+      }
+      // VPカード(印刷機/憲法)は引いた瞬間に表向き公開・即+1VP（手札に入らない=公式）。公開情報としてログに出す。
+      {
+        const revealed = next.playerOrder
+          .filter(pid => (next.players[pid]?.progressVP ?? 0) > (prev.players[pid]?.progressVP ?? 0))
+          .map(pid => `${isMe(pid) ? 'あなた' : nm(pid)}+${(next.players[pid]?.progressVP ?? 0) - (prev.players[pid]?.progressVP ?? 0)}`);
+        if (revealed.length > 0) push(actor, 'DEV_CARD', `🏛 勝利点の進歩カードを公開（即VP加算）: ${revealed.join('　')}`);
       }
       // ダイス生産は「盤面＋出目」から誰でも導出できる公開情報。全プレイヤーの
       // 「このロールで得た分」を1行にまとめて出す（自分は「あなた」表記）。
@@ -174,7 +184,8 @@ export function buildActionLog(
       // T&B イベント（豊作の年/穏やかな海/馬上槍試合）でも GOLD を流用しているため文言を出し分ける。
       const viaEvent = prev.tbEventCards && prev.tbPendingEventNumber != null;
       if (count > 0) push(action.playerId, 'RESOURCE_GAIN',
-        viaEvent ? `✨ ${nm(action.playerId)} がイベントで供給から ${count}枚 獲得`
+        prev.droughtAid?.pending.includes(action.playerId) ? `📦 ${nm(action.playerId)} が補給で資源を1枚獲得`
+        : viaEvent ? `✨ ${nm(action.playerId)} がイベントで供給から ${count}枚 獲得`
                  : `✨ ${nm(action.playerId)} が金タイルから ${count}枚 獲得`);
       break;
     }

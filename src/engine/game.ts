@@ -8,6 +8,7 @@ import type {
 import { RESOURCE_TYPES, COMMODITY_TYPES, BUILD_COSTS, DEV_CARD_COUNTS, TILE_RESOURCE_MAP, VP_TABLE, TB_ROAD_REPAIR_COST, TB_EVENT_CARDS_36, TB2_TOKENS_KNIGHT_DISCARD, TB2_FORCED_TRADE_GIVE, TB2_FORCED_TRADE_TAKE } from '../constants';
 import type { CommodityType } from '../types';
 import { rollDice, distributeResources, computeGoldPicks, capPicksByBank } from './dice';
+import { offerDroughtAid } from './droughtAid';
 import { buildTbEventDeck, tbApplyEventEffect, tbEventStealTargets } from './tbEvents';
 import {
   isTbNeutral, tbTwoOpponent, tbSpendCost, tbCanSpendWindow, tbGrantTokens,
@@ -48,9 +49,114 @@ function currentPlayer(state: GameState): PlayerId {
   return state.playerOrder[state.currentPlayerIndex]!;
 }
 
+/**
+ * 「いま行動するプレイヤー」。通常は手番プレイヤーだが、5〜6人用拡張の特別建設フェイズ中は
+ * 待ち行列の先頭（手番でないプレイヤー）が行動者になる。
+ * applyAction はこれを行動者として扱うので、BUILD_* / BUY_DEV_CARD が
+ * アクションに playerId を持たないまま特別建設フェイズでも正しく動く。
+ */
+export function actingPlayer(state: GameState): PlayerId {
+  if (state.turnPhase === 'SPECIAL_BUILD') {
+    const head = state.sbpQueue?.[0];
+    if (head) return head;
+  }
+  return currentPlayer(state);
+}
+
 // 安全網のターン上限（個人手番のグローバル通し番号）。通常対戦は〜300で終わるため発火しない。
 // 病的な引き分け局面で永久ループしないための最終防御（END_TURN で最高VPを勝者に）。
 const TURN_CAP = 1000;
+
+/**
+ * 建設ができるフェーズか。通常の TRADE_BUILD に加え、5〜6人用拡張の特別建設フェイズを含む。
+ * 特別建設フェイズで許されるのは 街道/開拓地/都市の建設と発展カードの購入だけなので、
+ * 交易（BANK_TRADE / OFFER_TRADE）や発展カードの使用はこの判定を使わず TRADE_BUILD のままにしてある。
+ */
+export function isBuildPhase(state: GameState): boolean {
+  return state.turnPhase === 'TRADE_BUILD' || state.turnPhase === 'SPECIAL_BUILD';
+}
+
+export function isFreeRoadPhase(state: GameState): boolean {
+  return state.phase === 'MAIN' && state.roadBuildingRoadsRemaining > 0
+    && (state.turnPhase === 'PRE_ROLL' || state.turnPhase === 'TRADE_BUILD');
+}
+
+function canPlayBaseDevInPhase(state: GameState): boolean {
+  return state.phase === 'MAIN' && (state.turnPhase === 'TRADE_BUILD'
+    || (state.turnPhase === 'PRE_ROLL' && (state.tbRollsDone ?? 0) === 0));
+}
+
+/**
+ * 個人手番の終わりに片付ける「その人のターン限定」の状態（騎士と商人）。
+ * 手番送り(advanceToNextTurn)と、5〜6人の城の受け渡し(1番→2番)の両方から呼ぶ。
+ */
+function endPersonalTurn(state: GameState, pid: PlayerId): GameState {
+  // 商船隊(merchant_fleet)の「このターン2:1」を手番終了でクリア。
+  const endingPlayer = state.players[pid]!;
+  const players = isCk(state) && endingPlayer.merchantFleetType != null
+    ? { ...state.players, [pid]: { ...endingPlayer, merchantFleetType: null } }
+    : state.players;
+  // 「起動したターン」フラグを手番終了でクリア（翌手番から行動可能に）。
+  let vertices = state.vertices;
+  if (isCk(state)) {
+    let touched = false;
+    const vs = { ...state.vertices };
+    for (const id of Object.keys(vs)) {
+      const k = vs[id]!.knight;
+      if (k?.activatedThisTurn) { vs[id] = { ...vs[id]!, knight: { ...k, activatedThisTurn: false } }; touched = true; }
+    }
+    if (touched) vertices = vs;
+  }
+  return { ...state, players, vertices };
+}
+
+/**
+ * 次のプレイヤーの手番へ進める（従来の END_TURN 本体）。
+ * 5〜6人用拡張では、特別建設フェイズを全員が終えた後・2番の城の手番が終わった後にここへ来る。
+ */
+function advanceToNextTurn(state: GameState): GameState {
+  const pid = currentPlayer(state);
+  const nextGlobalTurn = state.globalTurnNumber + 1;
+  // 安全網: 異常に長引いた対戦（AIが勝ち切れない病的局面など）が永久ループしないよう、
+  // 上限ターンに達したら最高VPのプレイヤーを勝者として終了する。通常対戦(〜300)では発火しない。
+  if (nextGlobalTurn >= TURN_CAP) {
+    let best: PlayerId = state.playerOrder[0]!;
+    let bestVp = -1;
+    for (const p of state.playerOrder) {
+      const vp = calcVP(state, p);
+      if (vp > bestVp) { bestVp = vp; best = p; }
+    }
+    return { ...state, winner: best, phase: 'GAME_OVER' };
+  }
+  const n = state.playerOrder.length;
+  // 騎士と商人 5〜6人: 両方の城マーカーが左隣へ1つ移り、次は新しい1番の城の手番。
+  const castleNext = state.ckCastleTurns
+    ? { ckCastle1Index: ((state.ckCastle1Index ?? state.currentPlayerIndex) + 1) % n, ckCastleRole: 1 as const }
+    : null;
+  const nextIndex = castleNext ? castleNext.ckCastle1Index : (state.currentPlayerIndex + 1) % n;
+  return {
+    ...endPersonalTurn(state, pid),
+    currentPlayerIndex: nextIndex,
+    globalTurnNumber: nextGlobalTurn,
+    turnPhase: 'PRE_ROLL',
+    lastDiceRoll: null,
+    diceRolledThisTurn: false,
+    roadBuildingRoadsRemaining: 0,
+    devCardPlayedThisTurn: false,
+    shipMovedThisTurn: false,
+    shipsBuiltThisTurn: [],
+    ...(castleNext ?? {}),
+    // 騎士と商人専用フラグは CK でのみリセット（非CK状態を汚さない）。
+    ...(isCk(state) ? { knightMovedThisTurn: false, knightChasedThisTurn: false } : {}),
+    // T&B イベントカード「疫病」はそのターンの生産のみ（非対象シナリオの状態を汚さない）。
+    ...(state.tbEpidemic ? { tbEpidemic: false } : {}),
+    // T&B「Catan for Two」: 生産2回制・トークン1ターン1回のフラグをリセット（非対象シナリオを汚さない）。
+    ...(state.tbCatanForTwo
+      ? { tbRollsDone: 0, tbFirstRollTotal: null, tbTradeTokenSpentThisTurn: false, tbKnightTokenThisTurn: false }
+      : {}),
+    pendingTrade: null,
+  };
+}
 
 /**
  * 初期配置2軒目で配る資源を、配置頂点に隣接するタイルから導出する純粋関数。
@@ -83,11 +189,14 @@ export function setupGainFor(state: GameState, vertexId: VertexId, bank: Resourc
   return gains;
 }
 
-/** 発展カードデッキをシャッフル生成（ゲーム開始時用） */
-export function buildDevDeck(rng: () => number = Math.random): DevCard[] {
+/** 発展カードデッキをシャッフル生成（ゲーム開始時用）。5〜6人拡張は DEV_CARD_COUNTS_56（34枚）を渡す。 */
+export function buildDevDeck(
+  rng: () => number = Math.random,
+  counts: Record<DevCard['type'], number> = DEV_CARD_COUNTS,
+): DevCard[] {
   const deck: DevCard[] = [];
   let id = 0;
-  for (const [type, count] of Object.entries(DEV_CARD_COUNTS) as [DevCard['type'], number][]) {
+  for (const [type, count] of Object.entries(counts) as [DevCard['type'], number][]) {
     for (let i = 0; i < count; i++) {
       deck.push({ id: `dev_${id++}`, type, purchasedOnTurn: -1 });
     }
@@ -140,11 +249,12 @@ function resolveBaseRollOutcome(next: GameState, total: number): GameState {
     const afterDiscard = next.useRobber === false ? 'TRADE_BUILD' : 'ROBBER';
     next = { ...next, discardedThisRound: [], turnPhase: needsDiscard ? 'DISCARD' : afterDiscard };
   } else {
+    const before = next;
     next = distributeResources({ ...next, turnPhase: 'TRADE_BUILD' }, total);
     // S6 カタンの織物: 村の数字が出たら接続済みプレイヤーへ織物を配る（無い盤では no-op）。
     next = produceCloth(next, total);
     // 航海者: 金タイル産出があれば、任意資源の選択待ち(GOLD)へ。無ければ通常どおり TRADE_BUILD。
-    next = applyGoldChoicePhase(next, total);
+    next = offerDroughtAid(before, applyGoldChoicePhase(next, total));
   }
   return checkClothEnd(next); // S6: 織物生産後、5村供給切れなら終了（無い盤では no-op）
 }
@@ -170,7 +280,7 @@ function resolveCkRollOutcome(next: GameState, total: number): GameState {
   // C&K×航海者: 資源＋商品の生産後に金タイル産出（任意資源の選択）も流す。isCk の早期 return で
   // 金処理(GOLD)へ到達しなかったため、コンボ盤の金タイルが死にメカになっていたバグを修正。
   const produced = distributeCkProduction({ ...next, turnPhase: 'TRADE_BUILD' }, total);
-  return applyGoldChoicePhase(produced, total);
+  return offerDroughtAid(next, applyGoldChoicePhase(produced, total));
 }
 
 /**
@@ -197,7 +307,8 @@ export function applyAction(
 ): GameState {
   if (state.phase === 'GAME_OVER') throw new Error(`applyAction: game is already over (action=${action.type})`);
 
-  const pid = currentPlayer(state);
+  // 行動者。特別建設フェイズ（5〜6人拡張）では手番でないプレイヤーが建設するため actingPlayer を使う。
+  const pid = actingPlayer(state);
 
   switch (action.type) {
 
@@ -207,6 +318,7 @@ export function applyAction(
     case 'ROLL_DICE': {
       if (state.phase !== 'MAIN') throw new Error('ROLL_DICE: not MAIN phase');
       if (state.turnPhase !== 'PRE_ROLL') throw new Error('ROLL_DICE: not PRE_ROLL');
+      if (isFreeRoadPhase(state)) throw new Error('ROLL_DICE: finish road building first');
 
       // ---- 交易と蛮族「イベントカード」: 赤黄ダイスの代わりにデッキの一番上をめくる ----
       if (state.tbEventCards) {
@@ -301,7 +413,7 @@ export function applyAction(
       // 「ちょうど owed 枚・各資源はバンク在庫の範囲内」をエンジンが一元検証する。
       const res = resources as Partial<Record<ResourceType, number>>;
       const sum = RESOURCE_TYPES.reduce((s, r) => s + (res[r] ?? 0), 0);
-      const withinBank = RESOURCE_TYPES.every(r => (res[r] ?? 0) >= 0 && (res[r] ?? 0) <= state.bank[r]);
+      const withinBank = RESOURCE_TYPES.every(r => Number.isInteger(res[r] ?? 0) && (res[r] ?? 0) >= 0 && (res[r] ?? 0) <= state.bank[r]);
       if (sum !== owed || !withinBank)
         throw new Error('CHOOSE_GOLD: must choose exactly the owed number of resources from the bank');
 
@@ -321,6 +433,10 @@ export function applyAction(
         players: { ...state.players, [playerId]: { ...chooser, hand: newHand } },
         pendingGoldChoice: nextPending,
       };
+      const aid = state.droughtAid;
+      if (aid?.pending.includes(playerId)) {
+        next.droughtAid = { ...aid, used: [...aid.used, playerId], pending: aid.pending.filter(p => p !== playerId) };
+      }
       // 全員の選択が済んだら、手番プレイヤーの交易・建設フェーズへ進む。
       // T&B イベントカードのイベント効果（豊作の年/穏やかな海/馬上槍試合）で GOLD に入っていた
       // 場合は、保留中のカード数字の生産へ進む（tbContinueAfterEvent。通常の金タイルGOLDは
@@ -786,12 +902,12 @@ export function applyAction(
     case 'BUILD_ROAD': {
       const { edgeId } = action;
       const _isSetup = state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD';
-      const _isRoadBuilding = state.roadBuildingRoadsRemaining > 0;
+      const _isRoadBuilding = isFreeRoadPhase(state);
       // Catan for Two: 中立コマの配置待ち中は自分の建設を差し込めない（街道建設カードの
       // 無料道が残っていても、先に TB_NEUTRAL_ROAD/SETTLEMENT で中立の配置を解決する）。
       if (state.turnPhase === 'TB_NEUTRAL')
         throw new Error('BUILD_ROAD: resolve the pending neutral placement first');
-      if (!_isSetup && !_isRoadBuilding && state.turnPhase !== 'TRADE_BUILD')
+      if (!_isSetup && !_isRoadBuilding && !isBuildPhase(state))
         throw new Error('BUILD_ROAD: must be in TRADE_BUILD, setup, or road building phase');
       if (!canBuildRoad(state, pid, edgeId)) throw new Error('BUILD_ROAD: invalid');
 
@@ -835,7 +951,7 @@ export function applyAction(
       // Catan for Two: 中立コマの配置待ち中は自分の建設を差し込めない（防御的。基本盤に船は無い）。
       if (state.turnPhase === 'TB_NEUTRAL')
         throw new Error('BUILD_SHIP: resolve the pending neutral placement first');
-      if (!_isSetupSh && state.turnPhase !== 'TRADE_BUILD')
+      if (!_isSetupSh && state.turnPhase !== 'TRADE_BUILD' && !isFreeRoadPhase(state))
         throw new Error('BUILD_SHIP: must be in TRADE_BUILD or setup phase');
       if (!canBuildShip(state, pid, edgeId)) throw new Error('BUILD_SHIP: invalid');
 
@@ -898,7 +1014,7 @@ export function applyAction(
     case 'BUILD_SETTLEMENT': {
       const { vertexId } = action;
       const _isSetupS = state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD';
-      if (!_isSetupS && state.turnPhase !== 'TRADE_BUILD')
+      if (!_isSetupS && !isBuildPhase(state))
         throw new Error('BUILD_SETTLEMENT: must be in TRADE_BUILD or setup phase');
       if (!canBuildSettlement(state, pid, vertexId)) throw new Error('BUILD_SETTLEMENT: invalid');
 
@@ -917,16 +1033,14 @@ export function applyAction(
       if (next.tbCatanForTwo) next = tbGrantTokens(next, pid, tbTokensForSettlement(next, vertexId));
 
       // SETUP の「最後の開拓地」で初期資源を配る。標準/航海者は2軒目、S6 織物は3軒目。
-      // 公式: 最後の1軒の隣接タイルから資源を取得（それ以前の軒は資源なし）。
+      // 公式: 最後の1軒の隣接タイルから資源1枚ずつ取得（それ以前の軒は資源なし）。
+      // CK も同じ（初期都市でも各ヘクス資源1枚のみ。都市産出2枚や商品は配らない）。
       // 配置数は全建物で数える（CK は2軒目を都市へ昇格させるため）。
       const setupTarget = state.startingSettlements ?? 2;
       const placedNow = Object.values(next.vertices).filter(v => v.building?.playerId === pid).length;
       const isLastSetupPlacement = _isSetupS && placedNow >= setupTarget;
-      if (isLastSetupPlacement && isCk(state)) {
-        // 騎士と商人: 2個目は「都市」。開拓地→都市へ昇格し、都市の初期産出(資源+商品)を配る。
-        next = ckSetupSecondCity(next, pid, vertexId);
-      } else if (isLastSetupPlacement) {
-        // 基本/航海者: 最後の開拓地の隣接タイルから初期資源を配布（setupGainFor に一本化）。
+      if (isLastSetupPlacement) {
+        // 最後の開拓地の隣接タイルから初期資源を配布（setupGainFor に一本化）。
         for (const resource of setupGainFor(next, vertexId, next.bank)) {
           next = {
             ...next,
@@ -940,6 +1054,8 @@ export function applyAction(
             },
           };
         }
+        // 騎士と商人: 2個目は「都市」へ昇格（資源付与は上の共通処理のみ）。
+        if (isCk(state)) next = ckSetupSecondCity(next, pid, vertexId);
       }
 
       // 航海者: MAIN で「新しい島」へ最初に入植したら +2VP（島ボーナス）。
@@ -1002,7 +1118,7 @@ export function applyAction(
     // ----------------------------------------------------------
     case 'BUILD_CITY': {
       const { vertexId } = action;
-      if (state.phase !== 'MAIN' || state.turnPhase !== 'TRADE_BUILD')
+      if (state.phase !== 'MAIN' || !isBuildPhase(state))
         throw new Error('BUILD_CITY: must be in MAIN TRADE_BUILD phase');
       if (!canBuildCity(state, pid, vertexId)) throw new Error('BUILD_CITY: invalid');
 
@@ -1041,7 +1157,7 @@ export function applyAction(
     // BUY_DEV_CARD
     // ----------------------------------------------------------
     case 'BUY_DEV_CARD': {
-      if (state.phase !== 'MAIN' || state.turnPhase !== 'TRADE_BUILD')
+      if (state.phase !== 'MAIN' || !isBuildPhase(state))
         throw new Error('BUY_DEV_CARD: must be in MAIN TRADE_BUILD phase');
       const player = state.players[pid]!;
       if (!hasEnoughResources(player.hand, BUILD_COSTS.dev_card)) {
@@ -1143,11 +1259,7 @@ export function applyAction(
     // ----------------------------------------------------------
     case 'PLAY_YEAR_OF_PLENTY': {
       if (state.devCardPlayedThisTurn) throw new Error('PLAY_YEAR_OF_PLENTY: already played a dev card this turn');
-      // 進歩カードはダイス後のみ（ダイス前に使う実益がなく、収穫/独占はダイス前だと7で自分が
-      // 捨て札になる無駄手になる）。ダイス前に意味があるのは盗賊を動かせる騎士だけ。
-      if (!state.diceRolledThisTurn) throw new Error('PLAY_YEAR_OF_PLENTY: must roll dice first');
-      // 7の捨て札/盗賊フェーズ中などTRADE_BUILD以外では使えない（不正クライアント対策）。
-      if (state.phase !== 'MAIN' || state.turnPhase !== 'TRADE_BUILD') throw new Error('PLAY_YEAR_OF_PLENTY: must be in MAIN TRADE_BUILD phase');
+      if (!canPlayBaseDevInPhase(state)) throw new Error('PLAY_YEAR_OF_PLENTY: must be in MAIN PRE_ROLL or TRADE_BUILD phase');
       const player = state.players[pid]!;
       const [r1, r2] = action.resources;
       const cardIdx = player.devCards.findIndex(
@@ -1187,10 +1299,7 @@ export function applyAction(
     // ----------------------------------------------------------
     case 'PLAY_MONOPOLY': {
       if (state.devCardPlayedThisTurn) throw new Error('PLAY_MONOPOLY: already played a dev card this turn');
-      // 進歩カードはダイス後のみ（ダイス前に意味があるのは盗賊を動かせる騎士だけ）。
-      if (!state.diceRolledThisTurn) throw new Error('PLAY_MONOPOLY: must roll dice first');
-      // 7の捨て札/盗賊フェーズ中などTRADE_BUILD以外では使えない（不正クライアント対策）。
-      if (state.phase !== 'MAIN' || state.turnPhase !== 'TRADE_BUILD') throw new Error('PLAY_MONOPOLY: must be in MAIN TRADE_BUILD phase');
+      if (!canPlayBaseDevInPhase(state)) throw new Error('PLAY_MONOPOLY: must be in MAIN PRE_ROLL or TRADE_BUILD phase');
       const player = state.players[pid]!;
       const { resource } = action;
       const cardIdx = player.devCards.findIndex(
@@ -1232,10 +1341,7 @@ export function applyAction(
     // ----------------------------------------------------------
     case 'PLAY_ROAD_BUILDING': {
       if (state.devCardPlayedThisTurn) throw new Error('PLAY_ROAD_BUILDING: already played a dev card this turn');
-      // 進歩カードはダイス後のみ（ダイス前に意味があるのは盗賊を動かせる騎士だけ）。
-      if (!state.diceRolledThisTurn) throw new Error('PLAY_ROAD_BUILDING: must roll dice first');
-      // 7の捨て札/盗賊フェーズ中などTRADE_BUILD以外では使えない（不正クライアント対策）。
-      if (state.phase !== 'MAIN' || state.turnPhase !== 'TRADE_BUILD') throw new Error('PLAY_ROAD_BUILDING: must be in MAIN TRADE_BUILD phase');
+      if (!canPlayBaseDevInPhase(state)) throw new Error('PLAY_ROAD_BUILDING: must be in MAIN PRE_ROLL or TRADE_BUILD phase');
       const player = state.players[pid]!;
       const cardIdx = player.devCards.findIndex(
         c => c.type === 'road_building' && c.purchasedOnTurn < state.globalTurnNumber,
@@ -1349,6 +1455,9 @@ export function applyAction(
     case 'OFFER_TRADE': {
       if (state.phase !== 'MAIN' || state.turnPhase !== 'TRADE_BUILD')
         throw new Error('OFFER_TRADE: must be in TRADE_BUILD phase');
+      // 騎士と商人 5〜6人: 「2番の城」のプレイヤーはストック（銀行/港）とだけ交易できる。
+      if (state.ckCastleTurns && state.ckCastleRole === 2)
+        throw new Error('OFFER_TRADE: the second castle may only trade with the bank');
       if (state.roadBuildingRoadsRemaining > 0)
         throw new Error('OFFER_TRADE: cannot trade during road building');
       const giveTotal = RESOURCE_TYPES.reduce((s, r) => s + (action.offer.give[r] ?? 0), 0);
@@ -1398,65 +1507,71 @@ export function applyAction(
     }
 
     // ----------------------------------------------------------
+    // PASS_SPECIAL_BUILD（5〜6人用拡張: 特別建設フェイズで自分の番を終える）
+    // ----------------------------------------------------------
+    case 'PASS_SPECIAL_BUILD': {
+      if (state.turnPhase !== 'SPECIAL_BUILD') throw new Error('PASS_SPECIAL_BUILD: not in SPECIAL_BUILD phase');
+      if (action.playerId !== pid) throw new Error('PASS_SPECIAL_BUILD: not your special build turn');
+      const rest = (state.sbpQueue ?? []).slice(1);
+      if (rest.length > 0) return { ...state, sbpQueue: rest };
+      // 全員が終わったので本来の手番送りへ。
+      return advanceToNextTurn({ ...state, sbpQueue: [], turnPhase: 'TRADE_BUILD' });
+    }
+
+    // ----------------------------------------------------------
     // END_TURN
     // ----------------------------------------------------------
     case 'END_TURN': {
       // ターン終了は MAIN の TRADE_BUILD（ダイスを振り、強盗/捨て札を解決済み）でのみ。
       // これが無いと PRE_ROLL でダイスを飛ばしたり、SETUP/7処理中に勝手に手番を進められる。
+      // 特別建設フェイズ中は PASS_SPECIAL_BUILD で抜ける（END_TURN は手番プレイヤー専用）。
       if (state.phase !== 'MAIN' || state.turnPhase !== 'TRADE_BUILD')
         throw new Error('END_TURN: must be in MAIN TRADE_BUILD phase');
-      const nextGlobalTurn = state.globalTurnNumber + 1;
-      // 安全網: 異常に長引いた対戦（AIが勝ち切れない病的局面など）が永久ループしないよう、
-      // 上限ターンに達したら最高VPのプレイヤーを勝者として終了する。通常対戦(〜300)では発火しない。
-      if (nextGlobalTurn >= TURN_CAP) {
-        let best: PlayerId = state.playerOrder[0]!;
-        let bestVp = -1;
-        for (const p of state.playerOrder) {
-          const vp = calcVP(state, p);
-          if (vp > bestVp) { bestVp = vp; best = p; }
-        }
-        return { ...state, winner: best, phase: 'GAME_OVER' };
+
+      // 騎士と商人 5〜6人: 「1番の城」の手番が終わったら、ダイスを振らずに「2番の城」の手番へ。
+      if (state.ckCastleTurns && (state.ckCastleRole ?? 1) === 1) {
+        const n = state.playerOrder.length;
+        // 2番の城＝1番の城から手番順に3つ隣（GP版 都市と騎士5-6人用拡張「最初の編成」）。
+        // 説明書の図では、スタートプレイヤー自身には番号が無く、その次の人から 1./2./3. と数える
+        // （6人の図では2番の城がスタートプレイヤーの真向かい＝3つ隣になっている）。
+        const secondIndex = ((state.ckCastle1Index ?? state.currentPlayerIndex) + 3) % n;
+        return {
+          ...endPersonalTurn(state, pid),
+          currentPlayerIndex: secondIndex,
+          ckCastleRole: 2,
+          globalTurnNumber: state.globalTurnNumber + 1,
+          // 出目は1番の城が振ったものを共有する（2番の城はダイスを振らない）ので TRADE_BUILD で開始。
+          turnPhase: 'TRADE_BUILD',
+          roadBuildingRoadsRemaining: 0,
+          devCardPlayedThisTurn: false,
+          shipMovedThisTurn: false,
+          shipsBuiltThisTurn: [],
+          ...(isCk(state) ? { knightMovedThisTurn: false, knightChasedThisTurn: false } : {}),
+          pendingTrade: null,
+        };
       }
-      const nextIndex = (state.currentPlayerIndex + 1) % state.playerOrder.length;
-      // 騎士と商人: 商船隊(merchant_fleet)の「このターン2:1」を手番終了でクリア。
-      const endingPlayer = state.players[pid]!;
-      const playersAfter = isCk(state) && endingPlayer.merchantFleetType != null
-        ? { ...state.players, [pid]: { ...endingPlayer, merchantFleetType: null } }
-        : state.players;
-      // 騎士と商人: 「起動したターン」フラグを手番終了でクリア（翌手番から行動可能に）。
-      let verticesAfter = state.vertices;
-      if (isCk(state)) {
-        let touched = false;
-        const vs = { ...state.vertices };
-        for (const id of Object.keys(vs)) {
-          const k = vs[id]!.knight;
-          if (k?.activatedThisTurn) { vs[id] = { ...vs[id]!, knight: { ...k, activatedThisTurn: false } }; touched = true; }
+
+      // 5〜6人用拡張: 手番終了後は特別建設フェイズ（手番でない全員が左隣から順に建設のみ）。
+      if (state.specialBuildPhase) {
+        const n = state.playerOrder.length;
+        const queue: PlayerId[] = [];
+        for (let i = 1; i < n; i++) {
+          const cand = state.playerOrder[(state.currentPlayerIndex + i) % n]!;
+          if (state.players[cand]?.type !== 'neutral') queue.push(cand);
         }
-        if (touched) verticesAfter = vs;
+        if (queue.length > 0) {
+          return {
+            ...state,
+            turnPhase: 'SPECIAL_BUILD',
+            sbpQueue: queue,
+            // 街道建設カードの残り本数を持ち越すと、SBPのプレイヤーが無料の道を置けてしまう。
+            roadBuildingRoadsRemaining: 0,
+            pendingTrade: null,
+          };
+        }
       }
-      return {
-        ...state,
-        players: playersAfter,
-        vertices: verticesAfter,
-        currentPlayerIndex: nextIndex,
-        globalTurnNumber: nextGlobalTurn,
-        turnPhase: 'PRE_ROLL',
-        lastDiceRoll: null,
-        diceRolledThisTurn: false,
-        roadBuildingRoadsRemaining: 0,
-        devCardPlayedThisTurn: false,
-        shipMovedThisTurn: false,
-        shipsBuiltThisTurn: [],
-        // 騎士と商人専用フラグは CK でのみリセット（非CK状態を汚さない）。
-        ...(isCk(state) ? { knightMovedThisTurn: false, knightChasedThisTurn: false } : {}),
-        // T&B イベントカード「疫病」はそのターンの生産のみ（非対象シナリオの状態を汚さない）。
-        ...(state.tbEpidemic ? { tbEpidemic: false } : {}),
-        // T&B「Catan for Two」: 生産2回制・トークン1ターン1回のフラグをリセット（非対象シナリオを汚さない）。
-        ...(state.tbCatanForTwo
-          ? { tbRollsDone: 0, tbFirstRollTotal: null, tbTradeTokenSpentThisTurn: false, tbKnightTokenThisTurn: false }
-          : {}),
-        pendingTrade: null,
-      };
+
+      return advanceToNextTurn(state);
     }
 
     // ----------------------------------------------------------

@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { chooseAction, evaluateVertexForSetup, chooseRobberHex, chooseStealTarget, chooseDiscards, weightedProduction, evaluateExpansionVertex, evaluateTradeOffer } from '../src/engine/ai';
 import { applyAction } from '../src/engine/game';
+import { findPendingDiscarder } from '../src/engine/robber';
 import { makeHand, RESOURCE_TYPES } from '../src/constants';
 import { makeGameState, makePlayer } from './helpers';
 import { createRng } from '../src/engine/setup';
@@ -47,10 +48,7 @@ function runSimulation(initial: GameState, maxIter = 10_000): GameState {
     if (s.phase === 'GAME_OVER') break;
 
     if (s.phase === 'MAIN' && s.turnPhase === 'DISCARD') {
-      const discardPid = s.playerOrder.find(pid => {
-        const h = s.players[pid]!.hand;
-        return RESOURCE_TYPES.reduce((sum, r) => sum + h[r], 0) >= 8;
-      });
+      const discardPid = findPendingDiscarder(s);
       if (discardPid) {
         const action = chooseAction(s, discardPid);
         if (!action) break;
@@ -693,8 +691,11 @@ describe('A-4 evaluateTradeOffer (相手提案の受諾判断)', () => {
   });
 
   it('起案者が単独首位かつ勝利間近なら、好条件でも利敵回避で拒否する', () => {
-    const vpCards: DevCard[] = Array.from({ length: 7 }, (_, i) => makeDevCard('victory_point', i));
-    const s = tradeState({ grain: 2, ore: 1, wood: 3, brick: 1, wool: 1 }, { devCards: vpCards }); // player2 VP7
+    const s = tradeState({ grain: 2, ore: 1, wood: 3, brick: 1, wool: 1 });
+    // 公開情報だけで判断するため、3都市と1開拓地で7点を用意。
+    Object.values(s.vertices).filter(v => !v.building).slice(0, 4).forEach((v, i) => {
+      v.building = { type: i === 3 ? 'settlement' : 'city', playerId: 'player2' };
+    });
     const offer = { give: { ore: 1 }, receive: { wood: 1 } }; // 単独なら受諾する好条件
     expect(evaluateTradeOffer(s, 'player1', offer, 'player2')).toBe(false);
   });
@@ -785,10 +786,7 @@ describe('AI フルゲームシミュレーション', () => {
     while (s.phase !== 'GAME_OVER' && i < MAX) {
       i++;
       if (s.phase === 'MAIN' && s.turnPhase === 'DISCARD') {
-        const discardPid = s.playerOrder.find(pid => {
-          const h = s.players[pid]!.hand;
-          return RESOURCE_TYPES.reduce((sum, r) => sum + h[r], 0) >= 8;
-        });
+        const discardPid = findPendingDiscarder(s);
         if (discardPid) {
           const action = chooseAction(s, discardPid);
           if (!action) break;

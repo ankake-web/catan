@@ -6,7 +6,7 @@ import type { GameState, Tile, HarborType, Harbor } from '../types';
 import { HEX_SIZE } from '../constants';
 import { axialToPixel } from '../engine/board';
 // 画像参照は中央マニフェスト経由（単一の真実）。
-import { ASSETS, houseImg, cityImg, metropolisImg, shipImg, type ColorKey } from '../assets/manifest';
+import { ASSETS, houseImg, cityImg, metropolisImg, shipImg, pieceTint, type ColorKey } from '../assets/manifest';
 
 const robberImg = ASSETS.piece.robber;
 const pirateImg = ASSETS.piece.pirate;
@@ -30,14 +30,17 @@ const TERRAIN_FALLBACK: Record<string, string> = {
 };
 
 // プレイヤーID→色キー。建物画像（屋根/上部をプレイヤー色に着色済み）の選択に使う。
+// player5/player6 は5〜6人用拡張の追加色（緑・茶）。専用画像が無いので pieceTint で着色する。
 const BUILDING_COLOR_KEY: Record<string, string> = {
   player1: 'red', player2: 'blue', player3: 'purple', player4: 'orange',
+  player5: 'green', player6: 'brown',
 };
 // プレイヤーID→HEX色（騎士コマ等）。
 const PLAYER_HEX_COLOR: Record<string, string> = {
   player1: '#e03030', player2: '#3060e0', player3: '#a855f7', player4: '#f0a020',
+  player5: '#2fa84a', player6: '#8a5a2b',
 };
-const COLORS: ColorKey[] = ['red', 'blue', 'purple', 'orange'];
+const COLORS: ColorKey[] = ['red', 'blue', 'purple', 'orange', 'green', 'brown'];
 const mapByColor = (fn: (c: ColorKey) => string): Record<string, string> =>
   Object.fromEntries(COLORS.map(c => [c, fn(c)]));
 const HOUSE_IMG: Record<string, string> = mapByColor(houseImg);
@@ -93,6 +96,34 @@ export interface BoardViewport {
 // コマの上に覗くようにする（数字の視認性確保）。
 const ROBBER_DY = 31;
 
+// 数字チップの半径（タッチ端末）。viewBox 752 を約360px に縮小するため、
+// 実画面で 12px 以上の数字（CSS: .token-number 25px × 縮小率 ≒ 12.6px）が収まる大きさにする。
+const TOKEN_R_TOUCH = 24;
+
+// タップ領域の実寸目標（px）。実画面で 44px を確保するため、viewBox の縮小率で割り戻す。
+const TAP_TARGET_PX = 44;
+// 割り戻した結果が隣の候補まで飲み込まないための上限（HEX_SIZE=60 基準）。
+// 誤タップしても仮置きプレビュー＋確認バー（#place-confirm）で取り消せるので、
+// 隣接候補と多少重なる大きさまでは許容する。
+//   頂点: 半径42（直径84）→ 375px幅で実効 約42px。隣の頂点とは 60 離れているので、
+//         重なるのは外周側だけで、狙った点が最前面に来やすい。
+//   辺:   線幅60 → 実効 約30px。辺の長さ自体が実画面で約30px しかないため、
+//         44px まで太らせると隣の辺を完全に飲み込んでしまう。長さと同じ 60 が実用上の上限。
+const VERTEX_HIT_MAX = 42;   // 半径
+const EDGE_HIT_MAX   = 60;   // 線幅
+const VERTEX_HIT_MIN = 24;   // 半径（従来値＝最低ライン）
+const EDGE_HIT_MIN   = 22;   // 線幅（従来値＝最低ライン）
+
+/** 実画面 44px 相当の当たり判定サイズ（盤面ユーザー単位）。unitPx = 1ユーザー単位あたりの実px。 */
+function tapUnits(unitPx: number, half: boolean, min: number, max: number): number {
+  const want = (half ? TAP_TARGET_PX / 2 : TAP_TARGET_PX) / (unitPx > 0 ? unitPx : 1);
+  return Math.max(min, Math.min(max, want));
+}
+
+/** 当たり判定のサイズ（頂点=半径 / 辺=線幅）。renderBoard が実測から算出して各描画へ渡す。 */
+interface HitSize { vertexR: number; edgeW: number; }
+const DEFAULT_HIT: HitSize = { vertexR: VERTEX_HIT_MIN, edgeW: EDGE_HIT_MIN };
+
 // タッチ端末（スマホ等）か。港・数字チップを少し大きくして見やすくする。
 function isTouchDevice(): boolean {
   return typeof window !== 'undefined'
@@ -128,22 +159,33 @@ function hexCorners(cx: number, cy: number, size: number): string {
 // 数字トークンの点（確率ドット）
 // ============================================================
 
-const DOTS: Record<number, string> = {
-  2: '•', 3: '••', 4: '•••', 5: '••••', 6: '•••••',
-  8: '•••••', 9: '••••', 10: '•••', 11: '••', 12: '•',
-};
+// 確率ピップの個数（2,12→1 … 6,8→5）。文字「•」ではなく小円で描く（端末フォント差で潰れない）。
+function pipCount(n: number): number {
+  const k = 6 - Math.abs(7 - n);
+  return n === 7 ? 0 : Math.max(0, Math.min(5, k));
+}
 
 // ============================================================
 // 港ラベル
 // ============================================================
 
-const HARBOR_LABEL: Record<HarborType, string> = {
-  generic: '⚓3:1',
-  wood:    '🌲2:1',
-  brick:   '🧱2:1',
-  wool:    '🐑2:1',
-  grain:   '🌾2:1',
-  ore:     '⛰2:1',
+// 港ラベルは「資源アイコン画像＋レート文字」で描く。絵文字は端末によって豆腐(□)になるうえ、
+// viewBox 752 を約360px に縮小する都合で実効6px程度まで潰れて読めなかったため。
+const HARBOR_RATE: Record<HarborType, string> = {
+  generic: '3:1',
+  wood:    '2:1',
+  brick:   '2:1',
+  wool:    '2:1',
+  grain:   '2:1',
+  ore:     '2:1',
+};
+// 専門港の資源アイコン（汎用港=3:1 は資源を問わないのでアイコンなし）。
+const HARBOR_RES_IMG: Partial<Record<HarborType, string>> = {
+  wood:  ASSETS.resource.lumber,
+  brick: ASSETS.resource.brick,
+  wool:  ASSETS.resource.wool,
+  grain: ASSETS.resource.grain,
+  ore:   ASSETS.resource.ore,
 };
 
 const HARBOR_COLOR: Record<HarborType, string> = {
@@ -160,13 +202,19 @@ const HARBOR_COLOR: Record<HarborType, string> = {
 // ============================================================
 
 // タイル群の中心座標の境界（ピクセル）。中央寄せと自動フィット縮小の両方に使う。
-function boardBounds(state: GameState): { minX: number; maxX: number; minY: number; maxY: number } {
+export function boardBounds(state: GameState): { minX: number; maxX: number; minY: number; maxY: number } {
   const coords = Object.values(state.tiles).map(t => axialToPixel(t.coord));
   return {
     minX: Math.min(...coords.map(p => p.x)), maxX: Math.max(...coords.map(p => p.x)),
     minY: Math.min(...coords.map(p => p.y)), maxY: Math.max(...coords.map(p => p.y)),
   };
 }
+
+// 港バッジ（タッチ端末）の張り出し量。boardContentScale の余白計算と描画で同じ値を使う。
+const HARBOR_BADGE_OFFSET_TOUCH = 27; // 辺の中点から海側へ押し出す距離
+const HARBOR_BADGE_H_TOUCH = 30;      // バッジの高さ
+// バッジ幅はラベル（「3:1」「2:1」＋資源アイコン）で決まる。実測の最大 77px に少し余裕を持たせる。
+const HARBOR_BADGE_W_TOUCH = 84;
 
 // タイル群の中心を、指定した中心座標(centerX, centerY)へ合わせるオフセットを返す。
 function boardOffset(state: GameState, centerX: number, centerY: number): { ox: number; oy: number } {
@@ -179,10 +227,17 @@ function boardOffset(state: GameState, centerX: number, centerY: number): { ox: 
 
 // 盤面コンテンツの実寸（ヘックスの張り出しを含む）。viewBox に収める縮小率の計算に使う。
 // 大きい航海者マップで盤面が viewBox(800×700) を超えても自動で縮小して全タイルを表示する。
-function boardContentScale(state: GameState, vbW: number, vbH: number, size: number): number {
+export function boardContentScale(state: GameState, vbW: number, vbH: number, size: number): number {
   const b = boardBounds(state);
-  const w = (b.maxX - b.minX) + size * 2;      // フラットトップ六角の横張り出し ±size
-  const h = (b.maxY - b.minY) + size * 1.74;   // 縦張り出し ±sqrt3/2·size
+  // 港バッジは辺の中点から海側へ off だけ押し出して描く（renderHarborBadge）ので、
+  // その分も収めないと外周の港が viewBox の端で切れる（30ヘックス盤の最下段で顕在化した）。
+  // タッチ端末はバッジが大きい（off=27・高さ30）ので、そちらに合わせて余白を取る。
+  // バッジは中心が辺の中点から off だけ外に出るので、張り出しは off + バッジの半分。
+  // 横はバッジ幅、縦はバッジ高で効く量が違うため別々に見込む。
+  const padX = 2 * (HARBOR_BADGE_OFFSET_TOUCH + HARBOR_BADGE_W_TOUCH / 2);
+  const padY = 2 * (HARBOR_BADGE_OFFSET_TOUCH + HARBOR_BADGE_H_TOUCH / 2);
+  const w = (b.maxX - b.minX) + size * 2 + padX;      // フラットトップ六角の横張り出し ±size
+  const h = (b.maxY - b.minY) + size * 1.74 + padY;   // 縦張り出し ±sqrt3/2·size
   // 余白(0.94)を残して収まる倍率。基本盤は >1 になるので（縮小せず）1 を上限にする。
   return Math.min((vbW * 0.94) / w, (vbH * 0.94) / h);
 }
@@ -268,7 +323,7 @@ function renderTile(
     const circle = svgEl('circle');
     circle.classList.add('token-circle');
     circle.classList.add('token-pending');
-    setAttrs(circle, { cx, cy: cy - 2, r: String(isTouchDevice() ? 21 : 18) });
+    setAttrs(circle, { cx, cy: cy - 2, r: String(isTouchDevice() ? TOKEN_R_TOUCH : 18) });
     g.appendChild(circle);
     const q = svgEl('text');
     q.classList.add('token-number');
@@ -281,11 +336,12 @@ function renderTile(
   if (tile.number != null) {
     const isRed = tile.number === 6 || tile.number === 8;
     const touch = isTouchDevice();
-    const RADIUS = touch ? 21 : 18;
-    const dotsY = touch ? 16 : 14;
+    const RADIUS = touch ? TOKEN_R_TOUCH : 18;
+    const dotsY = touch ? 18 : 14;
 
     const circle = svgEl('circle');
     circle.classList.add('token-circle');
+    if (isRed) circle.classList.add('red');   // 6/8 は赤リング（CSS）
     setAttrs(circle, { cx, cy: cy - 2, r: RADIUS });
     g.appendChild(circle);
 
@@ -296,11 +352,19 @@ function renderTile(
     num.textContent = String(tile.number);
     g.appendChild(num);
 
-    const dots = svgEl('text');
+    // 確率ピップ: 文字「•」ではなく小円を横一列に並べる（色は CSS .token-dots）。
+    const dots = svgEl('g');
     dots.classList.add('token-dots');
     if (isRed) dots.classList.add('red');
-    setAttrs(dots, { x: cx, y: cy + dotsY });
-    dots.textContent = DOTS[tile.number] ?? '';
+    const n = pipCount(tile.number);
+    const pr = touch ? 1.7 : 1.35;
+    const gap = touch ? 4.6 : 3.8;
+    const py = cy + dotsY - (touch ? 3 : 2.5);
+    for (let i = 0; i < n; i++) {
+      const pip = svgEl('circle');
+      setAttrs(pip, { cx: cx + (i - (n - 1) / 2) * gap, cy: py, r: pr });
+      dots.appendChild(pip);
+    }
     g.appendChild(dots);
   }
 
@@ -411,7 +475,7 @@ function renderHarbor(
     const c = axialToPixel(sharedTile.coord);
     let dx = mx - (c.x + ox), dy = my - (c.y + oy);
     const len = Math.hypot(dx, dy) || 1;
-    const off = touch ? 22 : 18;
+    const off = touch ? HARBOR_BADGE_OFFSET_TOUCH : 18;
     lx = mx + (dx / len) * off;
     ly = my + (dy / len) * off;
   }
@@ -437,23 +501,62 @@ function renderHarbor(
     stroke: HARBOR_COLOR[harbor.type], 'stroke-width': 1.5, opacity: 0.7 });
   g.appendChild(lead);
 
-  // 背景バッジ（タッチ端末では大きめに：中心(lx,ly)基準なので拡大しても中央のまま）
-  const badgeW = touch ? 52 : 44;
-  const badgeH = touch ? 22 : 18;
+  // 背景バッジ（タッチ端末では大きめに：中心(lx,ly)基準なので拡大しても中央のまま）。
+  // 資源アイコン＋「2:1」を横並びで収める幅を確保する（文字は CSS の .harbor-label で拡大）。
+  // バッジは羊皮紙色の札（fill #f5e8c0）＋港色の縁取り。3:1 は錨アイコン、2:1 は資源アイコンを左に置く。
+  const resImg = HARBOR_RES_IMG[harbor.type];
+  const icoW = touch ? 22 : 16;        // 資源/錨アイコンの一辺
+  const gap = touch ? 3 : 2;           // アイコンと文字の間隔
+  const textW = touch ? 40 : 27;       // 「2:1」の概算幅（フォント拡大ぶんを見込む）
+  const padX = touch ? 6 : 5;
+  const badgeW = padX * 2 + textW + icoW + gap;
+  const badgeH = touch ? HARBOR_BADGE_H_TOUCH : 22;
   const bg = svgEl('rect');
+  bg.classList.add('harbor-badge');
   setAttrs(bg, { x: lx - badgeW / 2, y: ly - badgeH / 2, width: badgeW, height: badgeH,
-    rx: 4, fill: 'rgba(0,0,0,0.82)', stroke: HARBOR_COLOR[harbor.type], 'stroke-width': 1.5 });
+    rx: 6, fill: '#f5e8c0', stroke: HARBOR_COLOR[harbor.type], 'stroke-width': 1.6 });
   g.appendChild(bg);
 
-  // ラベルテキスト（大きめ）
+  // 左端のアイコン: 専門港は資源画像、汎用港(3:1)は小さなSVGの錨。
+  const icoX = lx - badgeW / 2 + padX;
+  if (resImg) {
+    const ico = svgEl('image');
+    setAttrs(ico, { x: icoX, y: ly - icoW / 2, width: icoW, height: icoW,
+      preserveAspectRatio: 'xMidYMid meet' });
+    ico.setAttribute('href', resImg);
+    ico.setAttributeNS('http://www.w3.org/1999/xlink', 'href', resImg); // 旧ブラウザ互換
+    ico.classList.add('harbor-res-ic');
+    g.appendChild(ico);
+  } else {
+    g.appendChild(drawAnchor(icoX, ly - icoW / 2, icoW));
+  }
+
+  // レート文字（2:1 / 3:1）。アイコンぶんだけ右へ寄せた中央に置く（墨色・数字トークンと同書体=CSS）。
+  const tx = icoX + icoW + gap + textW / 2;
   const label = svgEl('text');
   label.classList.add('harbor-label');
-  setAttrs(label, { x: lx, y: ly,
-    fill: HARBOR_COLOR[harbor.type],
+  setAttrs(label, { x: tx, y: ly,
+    fill: '#2a1a00',
     'text-anchor': 'middle', 'dominant-baseline': 'central' });
-  label.textContent = HARBOR_LABEL[harbor.type];
+  label.textContent = HARBOR_RATE[harbor.type];
   g.appendChild(label);
 
+  return g;
+}
+
+// 汎用港(3:1)の錨アイコン（16×16 基準のパスを一辺 size に拡縮）。画像素材が無いので線画で描く。
+function drawAnchor(x: number, y: number, size: number): SVGGElement {
+  const g = svgEl('g');
+  g.classList.add('harbor-anchor');
+  const s = size / 16;
+  g.setAttribute('transform', `translate(${x},${y}) scale(${s})`);
+  const path = svgEl('path');
+  setAttrs(path, {
+    d: 'M8 2.3a1.6 1.6 0 1 0 0.01 0 M8 5.5v8.8 M4.4 7.8h7.2 M2.6 10.2c.5 2.9 2.7 4.5 5.4 4.5s4.9-1.6 5.4-4.5 '
+      + 'M2.6 10.2l-1.2 1.2 M2.6 10.2l1.6.7 M13.4 10.2l1.2 1.2 M13.4 10.2l-1.6.7',
+    fill: 'none', stroke: '#2a1a00', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+  });
+  g.appendChild(path);
   return g;
 }
 
@@ -466,14 +569,13 @@ function renderEdges(
   ox: number,
   oy: number,
   opts?: BoardRenderOptions,
+  hit: HitSize = DEFAULT_HIT,
 ): SVGGElement {
   const g = svgEl('g');
   // 道のプレビュー中は、選択した道だけが目立つよう他候補を暗くする目印クラス。
   if (opts?.previewEdgeId || opts?.previewShipEdgeId) g.classList.add('edges-previewing');
-  const roadColor: Record<string, string> = {
-    player1: '#e03030', player2: '#3060e0',
-    player3: '#a855f7', player4: '#f0a020',
-  };
+  // 道・船の色。PLAYER_HEX_COLOR と同じ正準パレット（5〜6人用拡張の緑・茶を含む）。
+  const roadColor: Record<string, string> = PLAYER_HEX_COLOR;
 
   for (const edge of Object.values(state.edges)) {
     const [va, vb] = edge.vertexIds;
@@ -494,10 +596,28 @@ function renderEdges(
       img.setAttribute('href', href);
       img.setAttributeNS('http://www.w3.org/1999/xlink', 'href', href);
       img.classList.add('ship-glyph');
+      // 5〜6人用拡張の追加色（緑・茶）は専用画像が無いので色相回転で着色する。
+      const boatTint = pieceTint(colorKey as ColorKey);
+      if (boatTint) img.style.filter = boatTint;
       g.appendChild(img);
     };
 
     if (edge.road) {
+      // 縁取り（濃色の太い線を下に敷く）。当たり判定は持たせず、見た目だけ（クリックは従来どおり本体の線へ）。
+      const casing = svgEl('line');
+      casing.classList.add('road-line-casing');
+      setAttrs(casing, {
+        x1, y1, x2, y2,
+        stroke: 'rgba(22,14,6,0.88)',
+        'stroke-width': 9,
+        'stroke-linecap': 'round',
+      });
+      if (edge.road.damaged) {
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        casing.setAttribute('transform', `rotate(38 ${mx} ${my})`);
+        casing.classList.add('road-damaged');
+      }
+      g.appendChild(casing);
       const line = svgEl('line');
       line.classList.add('road-line-built');
       // 設置アニメ(C-4)で対象を引けるよう id を付ける（敷設済みは配置対象にならないので無害）。
@@ -568,19 +688,22 @@ function renderEdges(
         drawBoat(curPid ? (BUILDING_COLOR_KEY[curPid] ?? 'red') : 'red');
       }
       // タッチ用の透明な太い当たり判定（候補のみ）。CSSでタッチ端末のみ有効化。
+      // 線幅は実画面44pxになるよう viewBox の縮小率から逆算した値（CSS既定値をインラインで上書き）。
       if (isValid) {
-        const hit = svgEl('line');
-        hit.classList.add('edge-hit');
-        hit.setAttribute('data-edge-id', edge.id);
-        setAttrs(hit, { x1, y1, x2, y2 });
-        g.appendChild(hit);
+        const hitLine = svgEl('line');
+        hitLine.classList.add('edge-hit');
+        hitLine.setAttribute('data-edge-id', edge.id);
+        setAttrs(hitLine, { x1, y1, x2, y2 });
+        hitLine.style.strokeWidth = String(hit.edgeW);
+        g.appendChild(hitLine);
       }
       if (isValidShip) {
-        const hit = svgEl('line');
-        hit.classList.add('edge-hit');
-        hit.setAttribute('data-ship-edge-id', edge.id);
-        setAttrs(hit, { x1, y1, x2, y2 });
-        g.appendChild(hit);
+        const hitLine = svgEl('line');
+        hitLine.classList.add('edge-hit');
+        hitLine.setAttribute('data-ship-edge-id', edge.id);
+        setAttrs(hitLine, { x1, y1, x2, y2 });
+        hitLine.style.strokeWidth = String(hit.edgeW);
+        g.appendChild(hitLine);
       }
     }
 
@@ -637,6 +760,7 @@ function renderVertices(
   ox: number,
   oy: number,
   opts?: BoardRenderOptions,
+  hit: HitSize = DEFAULT_HIT,
 ): SVGGElement {
   const g = svgEl('g');
   // 頂点プレビュー中は、選択した頂点だけが目立つよう他候補(緑ドット)を暗くする。
@@ -668,6 +792,8 @@ function renderVertices(
         fill: 'rgba(0,0,0,0.30)', stroke: 'none' });
       vg.appendChild(shadow);
       const href = isMetro ? METROPOLIS_IMG[ckey]! : isCity ? CITY_IMG[ckey]! : HOUSE_IMG[ckey]!;
+      // 5〜6人用拡張の追加色（緑・茶）は専用画像が無いので色相回転で着色する。
+      const tint = pieceTint(ckey as ColorKey);
       const ix = vx - w / 2, iy = by - w * 0.9;
       // 騎士と商人: 城壁付きの都市は「コマの形に沿った黒いフチ」で囲って壁ありを示す。
       // 同じ城画像を真っ黒(brightness 0)にして一回り大きく後ろへ敷く＝シルエットの黒縁。
@@ -690,6 +816,7 @@ function renderVertices(
       img.setAttribute('href', href);
       img.setAttributeNS('http://www.w3.org/1999/xlink', 'href', href);
       img.classList.add('building-img');
+      if (tint) img.style.filter = tint;
       // 蛮族敗北の格下げ対象は赤い危険ハイライト、それ以外の有効ターゲット（都市化等）は緑。
       if (opts?.downgradeVertexIds?.has(vertex.id)) img.classList.add('building-downgrade');
       else if (isValid) img.classList.add('building-valid');
@@ -770,11 +897,12 @@ function renderVertices(
 
     // タッチ用の透明な大きめ当たり判定（候補のみ）。CSSでタッチ端末のみ有効化。
     // 開拓地候補・都市候補（建物あり）の両方に付与する。
+    // 半径は実画面44px（直径）になるよう viewBox の縮小率から逆算した値。
     if (isValid) {
-      const hit = svgEl('circle');
-      hit.classList.add('vertex-hit');
-      setAttrs(hit, { cx: vx, cy: vy, r: 24 });
-      vg.appendChild(hit);
+      const hitDot = svgEl('circle');
+      hitDot.classList.add('vertex-hit');
+      setAttrs(hitDot, { cx: vx, cy: vy, r: hit.vertexR });
+      vg.appendChild(hitDot);
     }
 
     g.appendChild(vg);
@@ -840,16 +968,46 @@ export function renderBoard(
     pat.appendChild(im);
     defs.appendChild(pat);
   }
+  // 数字トークンの質感（中心明→縁暗の放射グラデ）。塗りは CSS .token-circle から参照。
+  const tokenGrad = svgEl('radialGradient');
+  setAttrs(tokenGrad, { id: 'token-grad', cx: '50%', cy: '42%', r: '62%' });
+  for (const [offset, color] of [['0', '#fff8e4'], ['0.55', '#f3e6c3'], ['1', '#d9c38c']] as const) {
+    const st = svgEl('stop'); setAttrs(st, { offset, 'stop-color': color }); tokenGrad.appendChild(st);
+  }
+  defs.appendChild(tokenGrad);
+  // 海面: 海タイル画像を盤面全体に1枚敷く（継ぎ目が出ないよう cover 1枚）＋上から薄いグラデで深みを出す。
+  const seaHref = TILE_IMG.sea;
+  if (seaHref) {
+    const seaPat = svgEl('pattern');
+    setAttrs(seaPat, { id: 'sea-pat', patternUnits: 'objectBoundingBox', patternContentUnits: 'objectBoundingBox', width: '1', height: '1' });
+    const seaIm = svgEl('image');
+    setAttrs(seaIm, { href: seaHref, x: '0', y: '0', width: '1', height: '1', preserveAspectRatio: 'xMidYMid slice' });
+    seaIm.setAttributeNS('http://www.w3.org/1999/xlink', 'href', seaHref);
+    seaPat.appendChild(seaIm);
+    defs.appendChild(seaPat);
+  }
+  const shade = svgEl('linearGradient');
+  setAttrs(shade, { id: 'sea-shade', x1: '0', y1: '0', x2: '0', y2: '1' });
+  for (const [offset, color] of [['0', 'rgba(235,250,255,0.16)'], ['0.45', 'rgba(40,110,130,0.05)'], ['1', 'rgba(2,18,26,0.42)']] as const) {
+    const st = svgEl('stop'); setAttrs(st, { offset, 'stop-color': color }); shade.appendChild(st);
+  }
+  defs.appendChild(shade);
   svgEl_.appendChild(defs);
 
   const sea = svgEl('rect');
   sea.setAttribute('class', 'sea');
   // 1px内側に寄せて細い真鍮の海岸線フレームを縁に出す（レイアウト非依存）。
+  // 海タイル画像があればそれを敷き、無ければ従来のティール縦グラデ。
   setAttrs(sea, {
-    x: vbx + 1, y: vby + 1, width: W - 2, height: H - 2, fill: 'url(#sea-grad)', rx: 12,
+    x: vbx + 1, y: vby + 1, width: W - 2, height: H - 2, fill: seaHref ? 'url(#sea-pat) #1c6b78' : 'url(#sea-grad)', rx: 12,
     stroke: 'rgba(208,168,108,0.22)', 'stroke-width': 2,
   });
   svgEl_.appendChild(sea);
+  // 海面の上に薄いグラデ（上=光・下=深み）。タップは通す。
+  const seaShade = svgEl('rect');
+  seaShade.setAttribute('class', 'sea-shade');
+  setAttrs(seaShade, { x: vbx + 1, y: vby + 1, width: W - 2, height: H - 2, fill: 'url(#sea-shade)', rx: 12, 'pointer-events': 'none' });
+  svgEl_.appendChild(seaShade);
 
   // タッチ端末では盤面コンテンツ（タイル/数字/建物/港/盗賊）だけを viewBox 中心まわりに
   // 少しだけ拡大して見やすくする。海背景(sea)は対象外なので水色の余白・外枠は不変。
@@ -876,6 +1034,23 @@ export function renderBoard(
     content.setAttribute('transform', `translate(${cx} ${cy}) scale(${scale}) translate(${-cx} ${-cy})`);
   }
 
+  // --- タップ領域: 実画面 44px を確保する ---
+  // 盤面ユーザー単位1あたりの実px = (SVGの描画幅 / viewBox幅) × コンテンツ拡大率。
+  // 375px幅では約0.51 なので、従来の r=24（実効24px）では指で押しにくかった。
+  // ピンチズーム(viewport)は判定を大きくする方向にしか効かないので、ここでは考慮しない。
+  // 描画幅は「実測 → 親要素 → ウィンドウ幅 → viewBox幅」の順にフォールバック。
+  // 初回描画で SVG のレイアウトが未確定（clientWidth=0）でも当たり判定が最小値に落ちないようにする。
+  const drawW = svgEl_.getBoundingClientRect?.().width
+    || svgEl_.clientWidth
+    || svgEl_.parentElement?.clientWidth
+    || (typeof window !== 'undefined' ? window.innerWidth : 0)
+    || W;
+  const unitPx = (drawW / W) * scale;
+  const hit: HitSize = {
+    vertexR: tapUnits(unitPx, true, VERTEX_HIT_MIN, VERTEX_HIT_MAX),
+    edgeW: tapUnits(unitPx, false, EDGE_HIT_MIN, EDGE_HIT_MAX),
+  };
+
   // --- タイル（最下層） ---
   // 騎士と商人: 商人コマの位置・所有者色を opts に注入（renderTile で描画）。
   const merchant = state.merchant;
@@ -884,6 +1059,20 @@ export function renderBoard(
     ...(merchant ? { merchantTileId: merchant.tileId, merchantColor: PLAYER_HEX_COLOR[merchant.playerId] ?? '#caa14a' } : {}),
     ...(state.villages ? { villageTileIds: new Set(Object.keys(state.villages)) } : {}),
   };
+  // --- 島の土台（海岸線）: 陸ヘックスを数px膨らませた砂色ポリゴンをタイル群の下に1枚敷き、
+  //     ぼかし（CSS .island-base の blur）で「島」に見せる。海・霧タイルは対象外。タップは通す。 ---
+  const island = svgEl('g');
+  island.setAttribute('class', 'island');
+  for (const tile of Object.values(state.tiles)) {
+    if (tile.type === 'sea' || tile.fog) continue;
+    const p = axialToPixel(tile.coord, size);
+    const base = svgEl('polygon');
+    base.classList.add('island-base');
+    base.setAttribute('points', hexCorners(p.x + ox, p.y + oy, size + 7));
+    island.appendChild(base);
+  }
+  content.appendChild(island);
+
   const tileGroup = svgEl('g');
   tileGroup.setAttribute('class', 'tiles');
   for (const tile of Object.values(state.tiles)) {
@@ -892,7 +1081,7 @@ export function renderBoard(
   content.appendChild(tileGroup);
 
   // --- 辺（道）。港ラベルより先に描いて、港表示を道より前面にする ---
-  content.appendChild(renderEdges(state, ox, oy, opts));
+  content.appendChild(renderEdges(state, ox, oy, opts, hit));
 
   // --- 港（道より後＝前面に描画して、2:1/3:1 や資源アイコンを読めるようにする） ---
   const harborGroup = svgEl('g');
@@ -903,7 +1092,7 @@ export function renderBoard(
   content.appendChild(harborGroup);
 
   // --- 頂点（建物。最前面） ---
-  content.appendChild(renderVertices(state, ox, oy, opts));
+  content.appendChild(renderVertices(state, ox, oy, opts, hit));
 
   // --- 航海者 S7「海賊の島々」: 海賊要塞（🏰＋ラホ数）と海賊艦隊（🏴‍☠️）のマーカー（最前面） ---
   if (state.fortresses || state.pirateFleet) {

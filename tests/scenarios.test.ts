@@ -26,22 +26,10 @@ describe('scenarios: registry', () => {
     // @ts-expect-error 故意に未知ID
     expect(getScenario('nope').id).toBe('classic');
   });
-  it('表示シナリオは基本/都市と騎士＋航海者7つ＋C&K複合3つ＋オアシス＋交易と蛮族（他は実装は残すが非表示）', () => {
+  it('再監査中は基本と都市と騎士のみ新規対局に表示する', () => {
     const visible = listVisibleScenarios().map(s => s.id).sort();
     expect(visible).toEqual(
-      [
-        'classic', 'cities_knights',
-        'seafarers_newshores', 'seafarers_drought', 'seafarers_treasure',
-        'seafarers_fourislands', 'seafarers_fogislands', 'seafarers_oceania',
-        'seafarers_throughdesert', 'seafarers_greatercatan',
-        'ck_seafarers_newshores', 'ck_seafarers_oceania', 'ck_seafarers_greatercatan',
-        'oasis',
-        // 交易と蛮族（Traders & Barbarians）
-        'tb_friendly_robber',
-        'tb_harbors',
-        'tb_event_cards',
-        'tb_catan_for_two',
-      ].sort(),
+      ['cities_knights', 'classic'],
     );
     // 非表示シナリオも実装（getScenario）とフル一覧（listScenarios）には残る。
     expect(listScenarios().length).toBeGreaterThan(visible.length);

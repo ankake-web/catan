@@ -34,7 +34,7 @@ function bankOf(state: GameState, k: TradeKind): number {
  *
  * 資源: デフォルト4:1 / 汎用港3:1 / 特殊港2:1。複数港は最良を採用。
  * 商品: 港は効かない。トレーディングハウス(交易Lv3)で2:1、無ければ4:1。
- * 騎士と商人: 交易ツリーLv3以上は資源も全種2:1。
+ * 騎士と商人: 交易所(交易Lv3)が2:1にするのは商品のみ（資源レートには影響しない=公式）。
  */
 export function getEffectiveTradeRate(
   state: GameState,

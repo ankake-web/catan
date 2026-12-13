@@ -16,7 +16,8 @@ import { getScenario } from './scenarios';
 import type { ScenarioId } from './scenarios';
 import { buildDevDeck } from './game';
 import {
-  makeHand, makeCommodities, BANK_INITIAL, COMMODITY_BANK_INITIAL, TB_EVENT_CARDS_36,
+  makeHand, makeCommodities, BANK_INITIAL, BANK_INITIAL_56, COMMODITY_BANK_INITIAL, TB_EVENT_CARDS_36,
+  DEV_CARD_COUNTS, DEV_CARD_COUNTS_56,
   TB2_TRADE_TOKEN_TOTAL, TB2_TRADE_TOKEN_START,
 } from '../constants';
 import { buildProgressDecks } from './citiesKnights';
@@ -46,6 +47,7 @@ export function createInitialGameState(
   orderSpec: PlayerId[] | undefined,
   rng: () => number = Math.random,
   scenarioId: ScenarioId = 'classic',
+  relief: import('../types').ReliefOptions = {},
 ): GameState {
   // シナリオ駆動の盤面生成。既定 'classic' は従来と同一（非破壊）。
   const scenario = getScenario(scenarioId);
@@ -72,6 +74,8 @@ export function createInitialGameState(
     : undefined;
 
   const ck = scenario.expansion === 'cities_knights';
+  // 5〜6人用拡張（30ヘックス盤・バンク24・発展34枚・特別建設フェイズ/城の二重手番）。
+  const ext56 = scenario.rules?.extension56 === true;
   const players: GameState['players'] = {};
   const allIds: PlayerId[] = [];
 
@@ -111,12 +115,13 @@ export function createInitialGameState(
   if (tb2 && specs.length !== 2) {
     throw new Error(`createInitialGameState: Catan for Two requires exactly 2 players (got ${specs.length})`);
   }
-  const TB2_COLOR_NAME: Record<PlayerColor, string> = { red: '赤', blue: '青', purple: '紫', orange: '橙' };
+  const TB2_COLOR_NAME: Record<PlayerColor, string> = { red: '赤', blue: '青', purple: '紫', orange: '橙', green: '緑', brown: '茶' };
   let tb2NeutralIds: PlayerId[] = [];
   if (tb2) {
     const usedIds = new Set<PlayerId>(allIds);
     const usedColors = new Set(specs.map(s => s.color));
-    tb2NeutralIds = (['player1', 'player2', 'player3', 'player4'] as PlayerId[]).filter(id => !usedIds.has(id));
+    // 中立は必ず2人（基本4色のうち実プレイヤーが使っていない2色）。5〜6人拡張の色は使わない。
+    tb2NeutralIds = (['player1', 'player2', 'player3', 'player4'] as PlayerId[]).filter(id => !usedIds.has(id)).slice(0, 2);
     const freeColors = (['red', 'blue', 'purple', 'orange'] as PlayerColor[]).filter(c => !usedColors.has(c));
     tb2NeutralIds.forEach((nid, i) => {
       const color = freeColors[i] ?? 'purple';
@@ -167,9 +172,10 @@ export function createInitialGameState(
     tileToEdges:    geo.tileToEdges,
     players,
     playerOrder,
-    bank: { ...BANK_INITIAL },
+    // 5〜6人用拡張はバンクが各24枚・発展カードが34枚（基本＋拡張分）。
+    bank: { ...(ext56 ? BANK_INITIAL_56 : BANK_INITIAL) },
     // 騎士と商人は発展カードを使わない（進歩カードに置換。本実装では未導入のため空デッキ）。
-    devDeck:        ck ? [] : buildDevDeck(rng),
+    devDeck:        ck ? [] : buildDevDeck(rng, ext56 ? DEV_CARD_COUNTS_56 : DEV_CARD_COUNTS),
     devDiscardPile: [],
     phase: 'SETUP_FORWARD',
     turnPhase: 'PRE_ROLL',
@@ -199,7 +205,8 @@ export function createInitialGameState(
     // 交易と蛮族「強き港」: 有効時は Strongest Ports タイル（保持者は初期 null）を配線。
     ...(scenario.rules?.strongestPorts ? { strongestPorts: true, strongestPortsHolder: null } : {}),
     // 交易と蛮族「親切な盗賊」: 有効時は盗賊の移動先制限（公開VP2以下の建物ヘックス禁止）を配線。
-    ...(scenario.rules?.friendlyRobber ? { friendlyRobber: true } : {}),
+    ...(scenario.rules?.friendlyRobber || relief.friendlyRobber === true ? { friendlyRobber: true } : {}),
+    ...(relief.droughtAid === true ? { droughtAid: { dryRolls: {}, used: [], pending: [] } } : {}),
     // 交易と蛮族「イベントカード」: 有効時はイベントデッキを作成して配線（赤黄ダイスの置換）。
     ...(scenario.rules?.eventCards
       ? { tbEventCards: true, tbEventDeck: buildTbEventDeck(TB_EVENT_CARDS_36, rng), tbLastEventCard: null }
@@ -228,6 +235,11 @@ export function createInitialGameState(
     ...(fortresses ? { fortresses, pirateFleet: { path: fleetPath ?? [], pos: 0 } } : {}),
     ...(piratePosition ? { piratePosition } : {}),
     ...(ck ? { expansion: 'cities_knights' as const, commodityBank: { ...COMMODITY_BANK_INITIAL }, barbarianPosition: 0, barbarianAttacks: 0, metropolis: {}, progressDecks: buildProgressDecks(rng), knightMovedThisTurn: false, knightChasedThisTurn: false } : {}),
+    // 5〜6人用拡張: 特別建設フェイズ／「1番の城・2番の城」の二重手番。
+    // どちらも公式は5〜6人用のルール。UI は5人未満を選ばせないが、テストや旧セーブから
+    // 4人以下で拡張盤に入ることはありうるので、そのときは無効にして普通の手番運びにする。
+    ...(scenario.rules?.specialBuildPhase && playerOrder.length >= 5 ? { specialBuildPhase: true } : {}),
+    ...(scenario.rules?.ckCastleTurns && playerOrder.length >= 5 ? { ckCastleTurns: true, ckCastle1Index: 0, ckCastleRole: 1 as const } : {}),
     islandBonus: {},
     pendingTrade: null,
     winner: null,

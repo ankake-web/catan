@@ -1193,11 +1193,12 @@ describe('C&K ルール監査の修正', () => {
     expect(drew).toBe(true); // VPカードは上限に数えないので引ける
   });
 
-  it('F: セットアップ2個目は都市になり、資源+商品を初期産出する', async () => {
+  it('F: セットアップ2個目は都市になり、初期資源は隣接ヘクスごとに資源1枚（商品なし）', async () => {
     const { createInitialGameState } = await import('../src/engine/createState');
     const { chooseAction } = await import('../src/engine/ai');
     const { applyAction } = await import('../src/engine/game');
     const { createRng } = await import('../src/engine/setup');
+    const { TILE_RESOURCE_MAP } = await import('../src/constants');
     const rng = createRng(42);
     let s = createInitialGameState(
       [{ id: 'player1', name: 'A', color: 'red', type: 'ai', aiDifficulty: 'strong' }, { id: 'player2', name: 'B', color: 'blue', type: 'ai', aiDifficulty: 'strong' }],
@@ -1217,6 +1218,14 @@ describe('C&K ルール監査の修正', () => {
     expect(setts).toBe(2);   // 各自 開拓地1
     expect(s.players.player1!.remainingCities).toBe(3);       // 4-1
     expect(s.players.player1!.remainingSettlements).toBe(4);  // 5-1
+    // 公式(GP版説明書): 初期都市の資源は各隣接ヘクス資源1枚のみ。都市産出（丘/畑2枚・森/牧草/山の商品）は配らない。
+    for (const pid of ['player1', 'player2'] as const) {
+      const cityV = Object.values(s.vertices).find(v => v.building?.type === 'city' && v.building.playerId === pid)!;
+      const expected = cityV.adjacentTileIds.filter(t => s.tiles[t] && TILE_RESOURCE_MAP[s.tiles[t]!.type] != null).length;
+      const p = s.players[pid]!;
+      expect(Object.values(p.hand).reduce((a, b) => a + b, 0)).toBe(expected);
+      expect(Object.values(p.commodities ?? {}).every(c => c === 0)).toBe(true);
+    }
   });
 });
 
@@ -1344,6 +1353,52 @@ describe('C&K 進歩カードの手動選択（クレーン/僧正/外交官/脱
     expect(r.vertices[auto]!.knight ?? null).toBeNull();             // 自動先(先頭)には置かれない＝選択が効いている
   });
 
+  it('deserter: 大騎士は要塞(政治Lv3)無しでも配置でき、活動中なら活動中で配置される（GP版 P.16）', async () => {
+    const { playProgress } = await import('../src/engine/citiesKnights');
+    const { createRng } = await import('../src/engine/setup');
+    const s = ck(g => {
+      const kv = Object.keys(g.vertices).find(v => !g.vertices[v]!.building)!;
+      const eid = Object.keys(g.edges).find(e => {
+        const [a, b] = g.edges[e]!.vertexIds;
+        return a !== kv && b !== kv && !g.vertices[a]!.building && !g.vertices[b]!.building;
+      })!;
+      return {
+        ...g,
+        // 政治力Lv0（要塞なし）でも、取り除いた大騎士(3)と同じ強さで置ける。
+        players: { ...g.players, player1: makePlayer('player1', { progressCards: [{ id: 'de', type: 'deserter', deck: 'politics' }], improvements: { trade: 0, politics: 0, science: 0 } }) },
+        vertices: { ...g.vertices, [kv]: { ...g.vertices[kv]!, knight: { playerId: 'player2', strength: 3, active: true } } },
+        edges: { ...g.edges, [eid]: { ...g.edges[eid]!, road: { playerId: 'player1' } } },
+      };
+    });
+    const kv = Object.keys(s.vertices).find(v => s.vertices[v]!.knight?.playerId === 'player2')!;
+    const r = playProgress(s, 'player1', 'de', createRng(1), { deserterVertexId: kv });
+    const got = Object.values(r.vertices).find(v => v.knight?.playerId === 'player1')!.knight!;
+    expect(got.strength).toBe(3);   // 要塞無しでも大騎士
+    expect(got.active).toBe(true);  // 活動中の騎士を取り除いたので活動中で配置
+  });
+
+  it('spy: 勝利点カード(印刷機/憲法)は盗めない（GP版 P.16「諜報」）', async () => {
+    const { playProgress } = await import('../src/engine/citiesKnights');
+    const { createRng } = await import('../src/engine/setup');
+    const s = ck(g => ({
+      ...g,
+      players: {
+        ...g.players,
+        player1: makePlayer('player1', { progressCards: [{ id: 'sp', type: 'spy', deck: 'politics' }] }),
+        // 相手はVPカード1枚＋通常カード1枚。盗めるのは通常カードだけ。
+        player2: makePlayer('player2', { progressCards: [
+          { id: 'vp', type: 'constitution', deck: 'politics' },
+          { id: 'wl', type: 'warlord', deck: 'politics' },
+        ] }),
+      },
+    }));
+    for (const seed of [1, 2, 3, 5, 8, 13]) {
+      const r = playProgress(s, 'player1', 'sp', createRng(seed));
+      expect(r.players.player1!.progressCards!.map(c => c.id)).toEqual(['wl']);
+      expect(r.players.player2!.progressCards!.map(c => c.id)).toEqual(['vp']); // VPは残る
+    }
+  });
+
   it('diplomat: choice.diplomatEdgeId で指定した相手の端の道を撤去', async () => {
     const { playProgress } = await import('../src/engine/citiesKnights');
     const { createRng } = await import('../src/engine/setup');
@@ -1457,10 +1512,10 @@ describe('C&K 進歩カードの手動選択（追加6種）', () => {
     expect(r.players.player1!.merchantFleetType).toBe('ore');
   });
 
-  it('鍛冶屋: 指定した自分の騎士（最大2体）だけ昇格', async () => {
+  it('鍛冶屋: 指定した自分の騎士（最大2体）だけ昇格（強度2→3は要塞=政治Lv3が前提）', async () => {
     const { playProgress, smithKnightTargets } = await import('../src/engine/citiesKnights');
     const { createRng } = await import('../src/engine/setup');
-    const s0 = ckGame(g => ({ ...g, players: { ...g.players, player1: makePlayer('player1', { progressCards: [{ id: 'sm', type: 'smith', deck: 'science' }] }) } }));
+    const s0 = ckGame(g => ({ ...g, players: { ...g.players, player1: makePlayer('player1', { progressCards: [{ id: 'sm', type: 'smith', deck: 'science' }], improvements: { trade: 0, politics: 3, science: 0 } }) } }));
     const vids = Object.keys(s0.vertices).slice(0, 3);
     const s: GameState = { ...s0, vertices: {
       ...s0.vertices,
@@ -1469,6 +1524,9 @@ describe('C&K 進歩カードの手動選択（追加6種）', () => {
       [vids[2]!]: { ...s0.vertices[vids[2]!]!, knight: { playerId: 'player1', strength: 2, active: false } },
     } };
     expect(new Set(smithKnightTargets(s, 'player1'))).toEqual(new Set(vids));
+    // 公式: 要塞（政治Lv3）が無いと強度2の騎士は最強へ昇格できない＝候補から外れる。
+    const noFort: GameState = { ...s, players: { ...s.players, player1: { ...s.players.player1!, improvements: { trade: 0, politics: 0, science: 0 } } } };
+    expect(new Set(smithKnightTargets(noFort, 'player1'))).toEqual(new Set([vids[0]!, vids[1]!]));
     const r = playProgress(s, 'player1', 'sm', createRng(1), { smithVertexIds: [vids[1]!, vids[2]!] });
     expect(r.vertices[vids[0]!]!.knight!.strength).toBe(1); // 据え置き
     expect(r.vertices[vids[1]!]!.knight!.strength).toBe(2);

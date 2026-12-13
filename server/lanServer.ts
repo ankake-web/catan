@@ -35,10 +35,9 @@ import { seal, unseal, hashToken, SNAPSHOT_TTL_MS } from './roomSeal';
 import type { PlayerId, PlayerColor, PlayerType, GameState, Action, LogEntry, AiDifficulty } from '../src/types';
 import type { PlayerSpec } from '../src/engine/createState';
 import type { ScenarioId } from '../src/engine/scenarios';
-import { listScenarios, getScenario } from '../src/engine/scenarios';
+import { isPublicScenario, getScenario } from '../src/engine/scenarios';
 
 // 受理する盤面シナリオID（レジストリ由来＝追加シナリオも自動で許可）。
-const KNOWN_SCENARIO_IDS = new Set<ScenarioId>(listScenarios().map(s => s.id));
 import type { PlayerOrderMode } from '../src/engine/setup';
 
 // LAN 同期する Action（サーバ側ホワイトリスト）。
@@ -75,13 +74,19 @@ export function requiredActor(state: GameState, action: Action): PlayerId | null
     case 'CHOOSE_EVENT_HELPFUL': return action.playerId;
     case 'CHOOSE_EVENT_DAMAGE':  return action.playerId;
     case 'CHOOSE_EVENT_STEAL':   return state.tbPendingEventSteal?.playerId ?? null;
-    default:                  return state.playerOrder[state.currentPlayerIndex] ?? null;
+    // 5〜6人用拡張の特別建設フェイズ: 自分の建設機会を終えるのは本人のみ。
+    case 'PASS_SPECIAL_BUILD':   return action.playerId;
+    default:
+      // 特別建設フェイズ中の建設・購入は「待ち行列の先頭」が行う（手番プレイヤーではない）。
+      if (state.turnPhase === 'SPECIAL_BUILD') return state.sbpQueue?.[0] ?? null;
+      return state.playerOrder[state.currentPlayerIndex] ?? null;
   }
 }
 
-const PLAYER_IDS: PlayerId[] = ['player1', 'player2', 'player3', 'player4'];
-const PLAYER_COLORS: PlayerColor[] = ['red', 'blue', 'purple', 'orange'];
-const MAX_PLAYERS = 4;
+const PLAYER_IDS: PlayerId[] = ['player1', 'player2', 'player3', 'player4', 'player5', 'player6'];
+const PLAYER_COLORS: PlayerColor[] = ['red', 'blue', 'purple', 'orange', 'green', 'brown'];
+// 5〜6人用拡張の盤を選んだルームだけ6人。それ以外は従来どおり4人まで（scenarioMaxPlayers で判定）。
+const MAX_PLAYERS = 6;
 const MIN_PLAYERS = 2;
 
 // CPU の一手ごとのディレイ(ms)。人間が何が起きたか追えるよう待つ。
@@ -152,6 +157,7 @@ interface Room {
   cpuDifficulty: AiDifficulty;  // ホスト設定のCPU強さ（弱い/普通/強い）
   orderMode: LanOrderMode;      // ホスト設定の手番順（ランダム/入室順）
   scenario: ScenarioId;         // ホスト設定の盤面（基本/航海者/群島）
+  relief?: import('../src/types').ReliefOptions;
   // 視点別ログ（playerId → ログ配列）。各端末に「自分視点」のログを配信するため。
   memberLogs: Record<string, LogEntry[]>;
   // タイミング（attachLanServer のオプションから設定。テストでは短縮値を注入）。
@@ -229,10 +235,12 @@ export function genCode(isTaken: (code: string) => boolean): string {
   throw new Error('ルームコードの生成に失敗しました（空きコード枯渇）');
 }
 
-// 空いている最小スロット（player1..4）を返す。満員なら null。
+// 空いている最小スロットを返す。満員なら null。
+// スロット数はシナリオの人数上限に従う（通常4／5〜6人用拡張の盤6／2人用カタン2）。
+// ここで上限を見ないと、4人用の盤のルームに5人目が入れてしまい「合計が上限超過」で開始できなくなる。
 function nextSlot(room: Room): PlayerId | null {
   const used = new Set(room.members.map(m => m.id));
-  for (const id of PLAYER_IDS) {
+  for (const id of PLAYER_IDS.slice(0, scenarioMaxPlayers(room))) {
     if (!used.has(id)) return id;
   }
   return null;
@@ -254,15 +262,25 @@ function convertPlayerType(room: Room, pid: PlayerId, type: PlayerType): void {
   room.state = { ...room.state, players: { ...room.state.players, [pid]: updated } };
 }
 
-// CPU に割り当てる空きスロット（人間が使っていない player1..4 の先頭から cpuCount 個）。
+// CPU に割り当てる空きスロット（人間が使っていないスロットの先頭から cpuCount 個）。
+// 人数上限を超えるスロットは使わない（4人用の盤で player5/6 が生えないように）。
 function cpuSlots(room: Room): PlayerId[] {
   const used = new Set(room.members.map(m => m.id));
-  return PLAYER_IDS.filter(id => !used.has(id)).slice(0, room.cpuCount);
+  return PLAYER_IDS.slice(0, scenarioMaxPlayers(room)).filter(id => !used.has(id)).slice(0, room.cpuCount);
 }
 
-// シナリオ別の最大人数（交易と蛮族「Catan for Two」は実プレイヤー2人専用。それ以外は4）。
+// シナリオ別の最大人数（2人用カタン=2／5〜6人用拡張の盤=6／それ以外=4）。
 function scenarioMaxPlayers(room: Room): number {
-  return getScenario(room.scenario).rules?.catanForTwo ? 2 : MAX_PLAYERS;
+  const rules = getScenario(room.scenario).rules;
+  if (rules?.catanForTwo) return 2;
+  return rules?.extension56 ? MAX_PLAYERS : 4;
+}
+
+// シナリオ別の最少人数（2人用カタン=2／5〜6人用拡張の盤=5／それ以外=MIN_PLAYERS）。
+function scenarioMinPlayers(room: Room): number {
+  const rules = getScenario(room.scenario).rules;
+  if (rules?.catanForTwo) return 2;
+  return rules?.extension56 ? 5 : MIN_PLAYERS;
 }
 
 // 人間＋CPU がシナリオ上限（通常4・2人用カタンは2）を超えないよう CPU 人数をクランプする。
@@ -316,12 +334,13 @@ function broadcastLobby(room: Room, urls: string[]): void {
     players: lobbyPlayers(room),
     // 人間が1人以上、合計2〜4人なら開始可（CPUだけの対戦は不可）。
     // 2人用カタン（catanForTwo）は合計ちょうど2人のときのみ開始可。
-    canStart: humans >= 1 && total >= MIN_PLAYERS && total <= scenarioMaxPlayers(room),
+    canStart: humans >= 1 && total >= scenarioMinPlayers(room) && total <= scenarioMaxPlayers(room),
     cpuCount: room.cpuCount,
     maxCpu: Math.max(0, scenarioMaxPlayers(room) - humans),
     cpuDifficulty: room.cpuDifficulty,
     orderMode: room.orderMode,
     scenario: room.scenario,
+    relief: room.relief ?? {},
   };
   for (const m of room.members) send(m.ws, msg);
 }
@@ -341,9 +360,9 @@ export function redactActionFor(action: Action, viewerId: PlayerId, byPid: Playe
   if (action.type === 'CHOOSE_GOLD') {
     return { ...action, resources: {} };
   }
-  // 錬金術師: 指定した次のダイス目は秘匿情報（相手に先読みさせない）。choice.dice を隠す。
-  if (action.type === 'PLAY_PROGRESS' && action.choice?.dice) {
-    const { dice: _dice, ...restChoice } = action.choice;
+  // 次の出目、諜報で取った札のID、裏向きの交易品交換の内訳は相手に配信しない。
+  if (action.type === 'PLAY_PROGRESS' && action.choice) {
+    const { dice: _dice, spyCardId: _spy, commercialGive: _give, commercialTake: _take, ...restChoice } = action.choice;
     return { ...action, choice: restChoice };
   }
   return action;
@@ -466,7 +485,7 @@ function startGame(room: Room): void {
   const allSpecs = [...humanSpecs, ...cpuSpecs];
   const orderMode: PlayerOrderMode = room.orderMode === 'joined' ? 'fixed' : 'random';
   const orderSpec = room.orderMode === 'joined' ? allSpecs.map(s => s.id) : undefined;
-  const state = createInitialGameState(allSpecs, orderMode, orderSpec, undefined, room.scenario);
+  const state = createInitialGameState(allSpecs, orderMode, orderSpec, undefined, room.scenario, room.relief);
   room.started = true;
   room.state = state;
   room.memberLogs = {};
@@ -657,7 +676,7 @@ export function attachLanServer(httpServer: Server, fallbackPort = 5173, opts: L
           badJoinAttempts = 0;
           if (target.started) { send(ws, { t: 'error', message: 'このルームは既に開始済みです' }); return; }
           const slot = nextSlot(target);
-          if (!slot) { send(ws, { t: 'error', message: 'ルームが満員です（最大4人）' }); return; }
+          if (!slot) { send(ws, { t: 'error', message: `ルームが満員です（最大${scenarioMaxPlayers(target)}人）` }); return; }
           room = target;
           const token = genToken();
           me = { ws, id: slot, name: assignName(msg.name, target), isHost: false, connected: true, tokenHash: hashToken(token), graceTimer: null };
@@ -790,8 +809,11 @@ export function attachLanServer(httpServer: Server, fallbackPort = 5173, opts: L
           if (msg.orderMode === 'random' || msg.orderMode === 'joined') {
             room.orderMode = msg.orderMode;
           }
-          if (msg.scenario && KNOWN_SCENARIO_IDS.has(msg.scenario)) {
+          if (isPublicScenario(msg.scenario)) {
             room.scenario = msg.scenario;
+          }
+          if (msg.relief && typeof msg.relief === 'object') {
+            room.relief = { friendlyRobber: msg.relief.friendlyRobber === true, droughtAid: msg.relief.droughtAid === true };
           }
           broadcastLobby(room, currentUrls());
           break;
@@ -801,8 +823,9 @@ export function attachLanServer(httpServer: Server, fallbackPort = 5173, opts: L
           clampCpu(room);
           const humans = connectedHumans(room);
           const total = humans + room.cpuCount;
-          if (humans < 1 || total < MIN_PLAYERS || total > MAX_PLAYERS) {
-            send(ws, { t: 'error', message: '人間1人以上・合計2〜4人で開始できます' });
+          const maxP = scenarioMaxPlayers(room), minP = scenarioMinPlayers(room);
+          if (humans < 1 || total < minP || total > maxP) {
+            send(ws, { t: 'error', message: `人間1人以上・合計${minP}〜${maxP}人で開始できます` });
             return;
           }
           // 交易と蛮族「Catan for Two」は2人専用（createInitialGameState が不変条件として検証

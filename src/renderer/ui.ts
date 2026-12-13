@@ -11,9 +11,11 @@ import { canAttackFortress, canPlayWarship } from '../engine/pirateIslands';
 import { bestWonderAction } from '../engine/wonders';
 import { canBankTrade, getEffectiveTradeRate, isCommodity } from '../engine/trade';
 import { findPendingDiscarder, discardCount, robbableCardCount } from '../engine/robber';
+import { actingPlayer, isFreeRoadPhase } from '../engine/game';
 import {
   isCk, canBuildImprovement, canBuildKnight, canActivateKnight, canUpgradeKnight, canBuildCityWall, canPlayProgressLoose,
   playerHasMovableKnight, playerHasChasableKnight, robberAdjacentChasableVertexIds, inventorTiles, progressDiscardCandidates, craneEligibleTracks,
+  isVpProgress,
 } from '../engine/citiesKnights';
 import { CK_TRACK_NAME, CK_TRACK_COMMODITY, CK_BARBARIAN_MAX, COMMODITY_TYPES, improvementCost, PROGRESS_CARD_NAME, PROGRESS_CARD_DESC, PROGRESS_DECK_CARDS, TILE_RESOURCE_MAP, TB_EVENT_NAME } from '../constants';
 import { tbEventStealTargets } from '../engine/tbEvents';
@@ -23,7 +25,7 @@ import type { CkTrack, CommodityType, CommodityHand, TradeKind, ProgressCard, Pr
 import type { BuildMode } from './events';
 
 // 画像参照は中央マニフェスト経由（単一の真実）。
-import { ASSETS, assetImg, houseImg, cityImg, metropolisImg, shipImg, type ColorKey } from '../assets/manifest';
+import { ASSETS, assetImg, houseImg, cityImg, metropolisImg, shipImg, pieceTint, type ColorKey } from '../assets/manifest';
 
 const knightImg = ASSETS.knight.basic;
 // 騎士と商人: 商品アイコン画像（手札チップ等）。テキスト埋め込み箇所は絵文字のまま。
@@ -177,12 +179,27 @@ const PLAYER_COLORS: Record<string, string> = {
   player2: '#3060e0',
   player3: '#a855f7',
   player4: '#f0a020',
+  // 5〜6人用拡張の追加2色（公式は緑・茶）。
+  player5: '#2fa84a',
+  player6: '#8a5a2b',
 };
 // プレイヤーID→コマ画像の色キー（開拓地/都市の色つき画像用）。
 const PLAYER_COLOR_KEY: Record<string, ColorKey> = {
   player1: 'red', player2: 'blue', player3: 'purple', player4: 'orange',
+  player5: 'green', player6: 'brown',
 };
 // パネルの統計チップ: 小アイコン画像（任意）＋数値。絵文字を素材/CSSアイコンに置換するための共通部品。
+/**
+ * 5〜6人用拡張の追加色（緑・茶）は専用のコマ画像が無く、赤/橙の画像を色相回転して代用する。
+ * プレイヤー色のコマ画像を含む要素に、盤面(board.ts)と同じフィルタを掛けて見た目を揃える。
+ * 基本4色では pieceTint が null を返すので何もしない。
+ */
+function tintPieceImgs<T extends HTMLElement>(elm: T, ckey: ColorKey): T {
+  const f = pieceTint(ckey);
+  if (f) elm.querySelectorAll('img').forEach(im => { (im as HTMLImageElement).style.filter = f; });
+  return elm;
+}
+
 function statChip(iconUrl: string | null, n: number | string, extra = '', glyphCls = ''): HTMLElement {
   const c = el('span', `stat-count${extra ? ' ' + extra : ''}`);
   if (iconUrl) {
@@ -292,6 +309,13 @@ function phaseText(state: GameState): string {
     }
     case 'TRADE_BUILD':
       return isCpuTurn ? '交易・建設中…' : '交易・建設';
+    case 'SPECIAL_BUILD': {
+      // 5〜6人用拡張: 行動者は手番プレイヤーではなく待ち行列の先頭。
+      const sbPid = state.sbpQueue?.[0];
+      const sp = sbPid ? state.players[sbPid] : null;
+      if (sp?.type === 'ai') return `特別建設：${sp.name} が建設中…`;
+      return '特別建設フェイズ（建設・購入のみ）';
+    }
     case 'END':
       return 'ターン終了処理中';
     default:
@@ -323,6 +347,154 @@ function makeBtn(
   btn.disabled = disabled;
   if (!disabled) btn.addEventListener('click', onClick);
   return btn;
+}
+
+// ============================================================
+// インラインSVGアイコン（絵文字の置き換え・共通スプライト）
+// ============================================================
+// 絵文字は端末のフォント次第で豆腐(□)になる（Windows の 🖼 など実害あり）ため、
+// ヘッダー・主要ボタン・結果画面などの目立つ箇所は自前のSVGで描く。
+// 仕様: 24×24 viewBox / stroke-width:2 / stroke・fill とも currentColor（親の文字色に追従）。
+// ここ1か所で定義し、icon() 経由でのみ使う。
+
+/** 線で描くアイコンのパス定義（name → d 配列）。 */
+const ICON_PATHS: Record<string, string[]> = {
+  // 汎用
+  check:  ['M4 12.6l5.4 5.4L20 6.4'],
+  close:  ['M6 6l12 12', 'M18 6L6 18'],
+  menu:   ['M4 7h16', 'M4 12h16', 'M4 17h16'],
+  home:   ['M3.5 11.5L12 4l8.5 7.5', 'M5.8 10.2V20h12.4v-9.8', 'M10 20v-5h4v5'],
+  alert:  ['M12 3.2L22.2 20.4H1.8L12 3.2z', 'M12 9.6v4.6', 'M12 17.3v.01'],
+  // ホーム/ヘッダー
+  book:   ['M12 6.6C10.4 5.2 8.2 4.5 4 4.5v13.4c4.2 0 6.4.7 8 2.1 1.6-1.4 3.8-2.1 8-2.1V4.5c-4.2 0-6.4.7-8 2.1z', 'M12 6.6v13.4'],
+  gallery: ['M3.2 5.2h17.6v13.6H3.2z', 'M20.8 15.4l-4.9-4.9-4 4-2.1-2.1-6.6 6.4'],
+  help:   ['M12 21.2a9.2 9.2 0 1 0 0-18.4 9.2 9.2 0 0 0 0 18.4z', 'M9.3 9.4a2.8 2.8 0 1 1 3.5 2.8c-.6.2-1 .8-1 1.4v.5', 'M12 17.4v.01'],
+  dice:   ['M4.5 4.5h15v15h-15z'],
+  // メニュー内（音・振動・統計・交易・再戦）
+  volume:    ['M11.2 5.2 6.6 9H3.2v6h3.4l4.6 3.8V5.2z', 'M15.4 9.4a3.8 3.8 0 0 1 0 5.2', 'M18.2 6.8a7.6 7.6 0 0 1 0 10.4'],
+  volumeOff: ['M11.2 5.2 6.6 9H3.2v6h3.4l4.6 3.8V5.2z', 'M15.8 9.6l4.8 4.8', 'M20.6 9.6l-4.8 4.8'],
+  bell:      ['M18 9.4a6 6 0 1 0-12 0c0 4.8-2.2 6.2-2.2 6.2h16.4S18 14.2 18 9.4z', 'M13.7 19.2a2 2 0 0 1-3.4 0'],
+  bellOff:   ['M18 9.4a6 6 0 1 0-12 0c0 4.8-2.2 6.2-2.2 6.2h16.4S18 14.2 18 9.4z', 'M13.7 19.2a2 2 0 0 1-3.4 0', 'M3.6 3.6l16.8 16.8'],
+  vibrate:   ['M7.6 3.4h8.8v17.2H7.6z', 'M3.6 9.4v5.2', 'M20.4 9.4v5.2'],
+  trade:     ['M4 8.6h13', 'M13.6 5.2 17 8.6l-3.4 3.4', 'M20 15.4H7', 'M10.4 12 7 15.4l3.4 3.4'],
+  ban:       ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M5.6 5.6l12.8 12.8'],
+  chart:     ['M4 20.4V10.6', 'M9.3 20.4V4.6', 'M14.7 20.4v-8.6', 'M20 20.4V7.6'],
+  refresh:   ['M20.2 12a8.2 8.2 0 1 1-2.5-5.9', 'M20.6 3.4v5h-5'],
+  map:       ['M9 4.4 3.4 6.8v12.8L9 17.2l6 2.4 5.6-2.4V4.4L15 6.8 9 4.4z', 'M9 4.4v12.8', 'M15 6.8v12.8'],
+  // 結果画面
+  trophy: ['M7 4.2h10v5.1a5 5 0 0 1-10 0V4.2z', 'M7 6.2H3.8v1.6a3.4 3.4 0 0 0 3.4 3.4', 'M17 6.2h3.2v1.6a3.4 3.4 0 0 1-3.4 3.4', 'M12 14.4v3.4', 'M8.4 20.8h7.2', 'M9.6 17.8h4.8'],
+  crown:  ['M3.4 7.4l3.8 3.2L12 4.6l4.8 6 3.8-3.2-1.7 10.2H5.1L3.4 7.4z', 'M5.1 19.4h13.8'],
+  medal:  ['M8.6 3.2l3.4 6.4 3.4-6.4', 'M12 21a5.9 5.9 0 1 0 0-11.8A5.9 5.9 0 0 0 12 21z'],
+};
+/** 塗りの点（サイコロの目など）。name → [cx, cy, r] 配列。 */
+const ICON_DOTS: Record<string, [number, number, number][]> = {
+  dice: [[8.6, 8.6, 1.5], [15.4, 15.4, 1.5], [12, 12, 1.5]],
+};
+
+/** 共通インラインSVGアイコンを生成する。cls は .ui-icon に追加されるクラス。 */
+export function icon(name: string, cls = ''): SVGSVGElement {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.setAttribute('class', cls ? `ui-icon ${cls}` : 'ui-icon');
+  for (const d of ICON_PATHS[name] ?? []) {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  for (const [cx, cy, r] of ICON_DOTS[name] ?? []) {
+    const c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', String(cx)); c.setAttribute('cy', String(cy)); c.setAttribute('r', String(r));
+    c.setAttribute('fill', 'currentColor'); c.setAttribute('stroke', 'none');
+    svg.appendChild(c);
+  }
+  return svg;
+}
+
+/** アイコン＋ラベルのボタン（ヘッダー・メニュー用。絵文字プレフィックスの置き換え）。 */
+export function iconBtn(iconName: string, label: string, cls: string, onClick: () => void): HTMLButtonElement {
+  const btn = el('button', `${cls} has-ui-icon`);
+  btn.type = 'button';
+  btn.append(icon(iconName), Object.assign(el('span'), { textContent: label }));
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+// ============================================================
+// 確認シート（取り消せない操作の前に1枚挟む）
+// ============================================================
+// 盤面配置の #place-confirm と同じ見た目・同じ語彙（[実行][やめる]）で統一する。
+// OS標準の window.confirm は世界観を壊すうえ文面に何も添えられないので使わない。
+
+/** 確認シートに並べる1行。数量は必ず実数で見せる（何を失うかが分かるように）。 */
+export interface ConfirmLine {
+  /** 行頭アイコン: 素材画像のURL、または icon()／glyph() 等で作った要素。省略可。 */
+  icon?: string | Element | null;
+  text: string;
+  /** lose=失うもの(赤系) / gain=得るもの(緑系) / warn=注意(橙) / note=補足(淡色) */
+  tone?: 'lose' | 'gain' | 'warn' | 'note';
+}
+
+export interface ConfirmOptions {
+  title: string;
+  lines?: ConfirmLine[];
+  okLabel: string;
+  cancelLabel?: string;
+  /** 取り返しがつかない操作は true（実行ボタンを赤系に）。 */
+  danger?: boolean;
+  onOk: () => void;
+  onCancel?: () => void;
+}
+
+/** 確認シートを1枚表示する。多重表示はしない（前のものを閉じる）。 */
+export function showConfirmSheet(opts: ConfirmOptions): void {
+  document.querySelector('.confirm-overlay')?.remove();
+  const overlay = el('div', 'confirm-overlay');
+  const sheet = el('div', 'confirm-sheet');
+
+  const title = el('div', 'confirm-title');
+  title.textContent = opts.title;
+  sheet.appendChild(title);
+
+  if (opts.lines?.length) {
+    const list = el('div', 'confirm-lines');
+    for (const line of opts.lines) {
+      const row = el('div', `confirm-line${line.tone ? ` tone-${line.tone}` : ''}`);
+      if (line.icon) {
+        row.appendChild(typeof line.icon === 'string' ? inlineIc(line.icon, 'confirm-ic') : line.icon);
+      }
+      row.append(Object.assign(el('span', 'confirm-line-text'), { textContent: line.text }));
+      list.appendChild(row);
+    }
+    sheet.appendChild(list);
+  }
+
+  const close = (): void => { overlay.remove(); };
+  const ok = el('button', `place-confirm-ok${opts.danger ? ' confirm-danger' : ''}`);
+  ok.type = 'button';
+  ok.append(icon('check'), Object.assign(el('span'), { textContent: opts.okLabel }));
+  ok.addEventListener('click', () => { close(); opts.onOk(); });
+
+  const cancel = el('button', 'place-confirm-cancel');
+  cancel.type = 'button';
+  cancel.append(icon('close'), Object.assign(el('span'), { textContent: opts.cancelLabel ?? 'やめる' }));
+  cancel.addEventListener('click', () => { close(); opts.onCancel?.(); });
+
+  const actions = el('div', 'place-confirm-actions');
+  actions.append(ok, cancel);
+  sheet.appendChild(actions);
+
+  overlay.appendChild(sheet);
+  // 背景タップ＝やめる（誤って実行しない側に倒す）。
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) { close(); opts.onCancel?.(); } });
+  document.body.appendChild(overlay);
 }
 
 function modeBtn(
@@ -621,7 +793,9 @@ export function buildGoldChoiceUI(
   // 複数人が同時に選ぶ局面（豊作の年）では誰の番かを明示（ホットシートで混乱しないように）。
   const multi = Object.keys(state.pendingGoldChoice ?? {}).length > 1;
   const who = multi ? `${state.players[gpid]?.name ?? ''}：` : '';
-  header.textContent = state.tbPendingEventNumber != null
+  header.textContent = state.droughtAid?.pending.includes(gpid)
+    ? '補給の資源を1枚選ぶ'
+    : state.tbPendingEventNumber != null
     ? `${who}✨ イベント：供給から資源${owed}枚を選んで受け取る`
     : `✨ 金タイル：資源${owed}枚を選んで受け取る`;
   div.appendChild(header);
@@ -1424,11 +1598,7 @@ function appendDevCardButtons(
   // 街道建設カード処理中は表示しない
   if (state.roadBuildingRoadsRemaining > 0) return;
 
-  let playable = getPlayableDevCards(player, state.globalTurnNumber);
-  // ダイス前（PRE_ROLL）は騎士カードのみ使用可。他はダイス後の交易・建設フェーズで。
-  if (!state.diceRolledThisTurn) {
-    playable = playable.filter(c => c.type === 'knight');
-  }
+  const playable = getPlayableDevCards(player, state.globalTurnNumber);
   if (playable.length === 0) return;
 
   const devAlreadyPlayed = state.devCardPlayedThisTurn;
@@ -1646,7 +1816,8 @@ function buildProgressChoicePicker(card: ProgressCard, state: GameState, pid: Pl
       return wrap;
     }
     const chooseTarget = (o: PlayerId): void => {
-      const cards = state.players[o]?.progressCards ?? [];
+      // 公式: 勝利点カードは盗めない（引いた時点で公開されるため通常は手札に無い）。
+      const cards = (state.players[o]?.progressCards ?? []).filter(c => !isVpProgress(c.type));
       if (cards.length > 0) {
         // 相手の札が見えている: 盗む1枚を選ばせる（公式: 相手の手札を見て選ぶ）。
         label.textContent = `${state.players[o]!.name} から盗む札を選ぶ`;
@@ -1768,7 +1939,8 @@ export function showAssetGallery(): void {
   const overlay = el('div', 'gallery-overlay');
   const modal = el('div', 'gallery-modal');
   const header = el('div', 'gallery-header');
-  header.textContent = '🖼 コマ・カード図鑑（都市と騎士）';
+  header.classList.add('has-ui-icon');
+  header.append(icon('gallery'), Object.assign(el('span'), { textContent: 'コマ・カード図鑑（都市と騎士）' }));
   modal.appendChild(header);
   const body = el('div', 'gallery-body');
 
@@ -2012,9 +2184,10 @@ function buildActionButtons(
   // 対象が人間のときだけ表示。CPU分は scheduleAiTurn が自動解決し、解決後に
   // 次の owed（人間含む）へ進む（DISCARD と同じ多人数解決）。
   if (state.turnPhase === 'GOLD') {
-    const gpid = state.playerOrder.find(p => ((state.pendingGoldChoice ?? {})[p] ?? 0) > 0);
+    const gpid = viewerId ?? state.playerOrder.find(p => state.players[p]?.type === 'human'
+      && ((state.pendingGoldChoice ?? {})[p] ?? 0) > 0);
     if (!gpid || state.players[gpid]?.type !== 'human') return null;
-    if (lanMode && viewerId != null && viewerId !== gpid) return null; // LANは自分の分のみ
+    if ((state.pendingGoldChoice?.[gpid] ?? 0) === 0) return null;
     div.appendChild(buildGoldChoiceUI(state, gpid, uiPhase, setUIPhase, dispatch));
     return div;
   }
@@ -2137,7 +2310,7 @@ function buildActionButtons(
   }
 
   // ---- PRE_ROLL ----
-  if (state.turnPhase === 'PRE_ROLL') {
+  if (state.turnPhase === 'PRE_ROLL' && !isFreeRoadPhase(state)) {
     // 交易と蛮族: イベントカード=めくる文言 / Catan for Two の2回目の生産=2回目と明示。
     const tb2Second = state.tbCatanForTwo === true && (state.tbRollsDone ?? 0) === 1;
     const rollLabel = state.tbEventCards ? '🃏 カードをめくる'
@@ -2145,16 +2318,28 @@ function buildActionButtons(
     div.appendChild(makeBtn(rollLabel, 'btn-primary', false, () => dispatch({ type: 'ROLL_DICE' })));
     // Catan for Two: 1回目の生産前ならトークンを使える（盗賊を砂漠へ 等）。
     appendTb2TokenButtons(div, state, pid, player, setUIPhase, dispatch);
-    // ダイス前は騎士のみ使用可（appendDevCardButtons 内で制御）。LANも対応。
-    // Catan for Two の「2つの生産フェーズの間」は騎士も使えない（エンジンが拒否）ため出さない。
+    // Catan for Two の「2つの生産フェーズの間」は発展カードを使えない。
     if (!tb2Second) appendDevCardButtons(div, state, player, setUIPhase, dispatch);
     if (calcVP(state, pid) >= victoryTarget(state)) {
-      div.appendChild(makeBtn('🏆 勝利宣言！', 'btn-primary', false, () => dispatch({ type: 'DECLARE_VICTORY' })));
+      div.appendChild(iconBtn('trophy', '勝利宣言！', 'action-btn btn-primary', () => dispatch({ type: 'DECLARE_VICTORY' })));
     }
     return div;
   }
 
-  if (state.turnPhase !== 'TRADE_BUILD') return null;
+  // 5〜6人用拡張の特別建設フェイズ: 建設と発展カード購入だけができる（交易・カード使用は不可）。
+  const sbp = state.turnPhase === 'SPECIAL_BUILD';
+  if (state.turnPhase !== 'TRADE_BUILD' && !sbp && !isFreeRoadPhase(state)) return null;
+  if (sbp) {
+    const notice = el('div', 'turn-phase-text');
+    notice.textContent = '🏗 特別建設フェイズ — 街道・開拓地・都市の建設と発展カードの購入だけができます（交易は不可）';
+    div.appendChild(notice);
+  }
+  // 騎士と商人5〜6人: 「2番の城」の手番であることと、その制限を明示する。
+  if (state.ckCastleTurns && state.ckCastleRole === 2) {
+    const notice = el('div', 'turn-phase-text');
+    notice.textContent = '🏰 2番の城の手番 — ダイスは振りません。交易は銀行・港とだけ（プレイヤー間の交易は不可）';
+    div.appendChild(notice);
+  }
 
   // ---- 交易と蛮族イベント「地震」: 損傷した道の修理案内（修理するまで道を建てられない）----
   // 道ボタンが押せても候補0本になり無反応に見えるため、盤面タップで修理する導線を明示する。
@@ -2208,7 +2393,7 @@ function buildActionButtons(
   const ckey = PLAYER_COLOR_KEY[pid] ?? 'red';
   div.appendChild(modeImgBtn(ASSETS.action.road, [costLabel('道', resCostParts(BUILD_COSTS.road))], 'road', canRoad, buildMode, setBuildMode));
   if (hasSea) {
-    div.appendChild(modeImgBtn(shipImg(ckey), [costLabel('船', resCostParts(BUILD_COSTS.ship))], 'ship', canShip, buildMode, setBuildMode));
+    div.appendChild(tintPieceImgs(modeImgBtn(shipImg(ckey), [costLabel('船', resCostParts(BUILD_COSTS.ship))], 'ship', canShip, buildMode, setBuildMode), ckey));
     // 航海者: 動かせる船があるときだけ「船を移動」モードを出す（1ターン1回）。
     if (playerHasMovableShip(state, pid)) {
       div.appendChild(modeBtn('⛵ 船を移動', 'moveShip', true, buildMode, setBuildMode));
@@ -2216,8 +2401,8 @@ function buildActionButtons(
     // 船ルールはいつでも見られるよう常時ヘルプを置く（作れても動かせない等の疑問対策）。
     div.appendChild(makeBtn('⛵ 船のルール', 'btn-ship-help', false, () => showShipRulesHelp(state, pid)));
   }
-  div.appendChild(modeImgBtn(houseImg(ckey), [costLabel('開拓地', resCostParts(BUILD_COSTS.settlement))], 'settlement', canSettl, buildMode, setBuildMode));
-  div.appendChild(modeImgBtn(cityImg(ckey), [costLabel('都市', resCostParts(BUILD_COSTS.city))], 'city', canCity, buildMode, setBuildMode));
+  div.appendChild(tintPieceImgs(modeImgBtn(houseImg(ckey), [costLabel('開拓地', resCostParts(BUILD_COSTS.settlement))], 'settlement', canSettl, buildMode, setBuildMode), ckey));
+  div.appendChild(tintPieceImgs(modeImgBtn(cityImg(ckey), [costLabel('都市', resCostParts(BUILD_COSTS.city))], 'city', canCity, buildMode, setBuildMode), ckey));
   // 航海者 S7 海賊の島々: 隣接する自分の要塞を攻撃（ラホを1つ除去・3で奪取）。
   if (state.fortresses && canAttackFortress(state, pid)) {
     const raho = state.fortresses[pid]?.raho ?? 0;
@@ -2233,35 +2418,89 @@ function buildActionButtons(
     }
   }
   // 発展カードは騎士と商人では使わない（進歩カードに置換）。基本/航海者のみ表示。
+  // 購入は資源3枚を払って中身が分からないカードを1枚引く＝取り消せないので、確認を1枚挟む。
   if (!isCk(state)) {
     div.appendChild(makeImgBtn(glyph('ic-cards'), [costLabel('発展カード', resCostParts(BUILD_COSTS.dev_card))], canDev ? 'btn-build' : 'btn-disabled', !canDev,
-      () => dispatch({ type: 'BUY_DEV_CARD' })));
+      () => showConfirmSheet({
+        title: '発展カードを1枚買う？',
+        lines: [
+          ...resCostParts(BUILD_COSTS.dev_card).map(([img, n]): ConfirmLine => ({
+            icon: img, text: `${n}枚 支払う`, tone: 'lose',
+          })),
+          { icon: glyph('ic-cards'), text: `山札の残り ${state.devDeck.length} 枚から1枚（中身は引くまで分かりません）`, tone: 'gain' },
+          { text: '騎士カードは買ったターンには使えません', tone: 'note' },
+        ],
+        okLabel: '買う',
+        onOk: () => dispatch({ type: 'BUY_DEV_CARD' }),
+      })));
   }
 
   // 騎士と商人: 都市改善・騎士・城壁。
-  if (isCk(state)) appendCkBuildSection(div, state, pid, dispatch, buildMode, setBuildMode);
+  if (isCk(state) && !sbp) appendCkBuildSection(div, state, pid, dispatch, buildMode, setBuildMode);
 
-  div.appendChild(makeImgBtn(ASSETS.action.bankTrade, 'バンク交易', 'btn-build', false,
-    () => setUIPhase({ type: 'bankTrade', give: null, receive: null })));
+  // 特別建設フェイズでは交易も発展カードの使用もできない（公式: 建設と購入のみ）。
+  if (!sbp) {
+    div.appendChild(makeImgBtn(ASSETS.action.bankTrade, 'バンク交易', 'btn-build', false,
+      () => setUIPhase({ type: 'bankTrade', give: null, receive: null })));
 
-  // F-05: プレイヤー間交易（相手が2人以上いる場合のみ）
-  if (state.playerOrder.length > 1) {
-    // ラベルは「プレイヤー」で改行して2行に（プレイヤー / 間交易）。
-    div.appendChild(makeImgBtn(ASSETS.action.playerTrade, ['プレイヤー', document.createElement('br'), '間交易'], 'btn-build', false,
-      () => setUIPhase({ type: 'playerTradeOffer', give: makeZeroHand(), receive: makeZeroHand(), targetPids: state.playerOrder.filter(p => p !== pid) as PlayerId[] })));
+    // F-05: プレイヤー間交易（相手が2人以上いる場合のみ）
+    // 騎士と商人5〜6人の「2番の城」はストックとしか交易できないので出さない。
+    const canOfferTrade = !(state.ckCastleTurns && state.ckCastleRole === 2);
+    if (state.playerOrder.length > 1 && canOfferTrade) {
+      // ラベルは「プレイヤー」で改行して2行に（プレイヤー / 間交易）。
+      div.appendChild(makeImgBtn(ASSETS.action.playerTrade, ['プレイヤー', document.createElement('br'), '間交易'], 'btn-build', false,
+        () => setUIPhase({ type: 'playerTradeOffer', give: makeZeroHand(), receive: makeZeroHand(), targetPids: state.playerOrder.filter(p => p !== pid) as PlayerId[] })));
+    }
+
+    // TRADE_BUILD でも発展カードを使用できる（1ターン1枚制限あり）
+    appendDevCardButtons(div, state, player, setUIPhase, dispatch);
   }
 
-  // TRADE_BUILD でも発展カードを使用できる（1ターン1枚制限あり）
-  appendDevCardButtons(div, state, player, setUIPhase, dispatch);
+  if (calcVP(state, pid) >= victoryTarget(state) && !sbp) {
+    div.appendChild(iconBtn('trophy', '勝利宣言！', 'action-btn btn-primary', () => dispatch({ type: 'DECLARE_VICTORY' })));
+  }
 
-  if (calcVP(state, pid) >= victoryTarget(state)) {
-    div.appendChild(makeBtn('🏆 勝利宣言！', 'btn-primary', false, () => dispatch({ type: 'DECLARE_VICTORY' })));
+  // 特別建設フェイズは「ターン終了」ではなく自分の建設機会を終えるパス。
+  if (sbp) {
+    div.appendChild(el('div', 'action-sep'));
+    div.appendChild(makeBtn('建設を終える', 'btn-end btn-end-turn', false,
+      () => dispatch({ type: 'PASS_SPECIAL_BUILD', playerId: pid })));
+    return div;
   }
 
   // ターン終了は「手番を進める／戻れない操作」なので、建設ボタン群から区切り線＋余白で離して
   // 全幅の独立行にし、まだ建設したいのに誤って押す事故を防ぐ。
+  // さらに確認シートを1枚挟み、「まだ建てられるもの」「7が出たら捨てる枚数」を実数で見せる。
   div.appendChild(el('div', 'action-sep'));
-  div.appendChild(makeBtn('ターン終了', 'btn-end btn-end-turn', false, () => dispatch({ type: 'END_TURN' })));
+  div.appendChild(makeBtn('ターン終了', 'btn-end btn-end-turn', false, () => {
+    const lines: ConfirmLine[] = [];
+    // まだ払える建設（＝このターンを捨てることで失う機会）を実数で並べる。
+    const buildable: string[] = [];
+    if (canRoad) buildable.push('道');
+    if (hasSea && canShip) buildable.push('船');
+    if (canSettl) buildable.push('開拓地');
+    if (canCity) buildable.push('都市');
+    if (!isCk(state) && canDev) buildable.push('発展カード');
+    if (buildable.length > 0) {
+      lines.push({ icon: ASSETS.action.road, text: `いま建てられます：${buildable.join('・')}`, tone: 'warn' });
+    }
+    // 手札が多いと 7 で半分捨てる。次の 7 で何枚失うかを先に見せる。
+    const held = robbableCardCount(state, pid);
+    const willDiscard = discardCount(state, pid);
+    lines.push({
+      icon: glyph('ic-cards'),
+      text: willDiscard > 0
+        ? `手札 ${held}枚 — 次に7が出ると ${willDiscard}枚 捨てます`
+        : `手札 ${held}枚 は持ち越します`,
+      tone: willDiscard > 0 ? 'lose' : 'note',
+    });
+    showConfirmSheet({
+      title: 'ターンを終える？',
+      lines,
+      okLabel: 'ターン終了',
+      onOk: () => dispatch({ type: 'END_TURN' }),
+    });
+  }));
   return div;
 }
 
@@ -2282,7 +2521,8 @@ export function renderUI(
 ): void {
   while (container.firstChild) container.removeChild(container.firstChild);
 
-  const pid = state.playerOrder[state.currentPlayerIndex]!;
+  // 5〜6人用拡張の特別建設フェイズ中は、行動者が手番プレイヤーではなく待ち行列の先頭になる。
+  const pid = actingPlayer(state);
   const player = state.players[pid]!;
   const color = PLAYER_COLORS[pid] ?? '#aaa';
 
@@ -2327,6 +2567,11 @@ export function renderUI(
   const orderLbl = el('span', 'turn-order-label');
   orderLbl.textContent = '手番順';
   orderBar.appendChild(orderLbl);
+  // 騎士と商人5〜6人: 城マーカーの所在（1番＝ダイスを振る本手番 / 2番＝続けて行動する人）。
+  const castle1 = state.ckCastleTurns ? state.playerOrder[state.ckCastle1Index ?? 0] : undefined;
+  const castle2 = state.ckCastleTurns
+    ? state.playerOrder[((state.ckCastle1Index ?? 0) + 3) % state.playerOrder.length]
+    : undefined;
   state.playerOrder.forEach((opId, i) => {
     const op = state.players[opId];
     if (!op) return;
@@ -2337,6 +2582,14 @@ export function renderUI(
     const cname = el('span', 'turn-order-name');
     cname.textContent = op.name;
     chip.appendChild(cname);
+    if (opId === castle1 || opId === castle2) {
+      const badge = el('span', 'castle-badge');
+      badge.textContent = opId === castle1 ? '🏰1' : '🏰2';
+      badge.title = opId === castle1
+        ? '1番の城：ダイスを振って手番を行う'
+        : '2番の城：ダイスを振らずに続けて行動（交易は銀行とだけ）';
+      chip.appendChild(badge);
+    }
     orderBar.appendChild(chip);
     if (i < state.playerOrder.length - 1) {
       const sep = el('span', 'turn-order-sep');
@@ -2504,11 +2757,14 @@ export function clipByWidth(s: string, maxWidth = 8): string {
 }
 
 // スマホ縦持ち用ミニパネルの四隅割り当て（人数別にバランスよく配置）。
+// 5〜6人用拡張では四隅に加えて左右の中段（corner-ml/mr）も使う。
 const MINI_CORNERS: Record<number, string[]> = {
   1: ['corner-tl'],
   2: ['corner-tl', 'corner-tr'],
   3: ['corner-tl', 'corner-tr', 'corner-bl'],
   4: ['corner-tl', 'corner-tr', 'corner-bl', 'corner-br'],
+  5: ['corner-tl', 'corner-tr', 'corner-ml', 'corner-bl', 'corner-br'],
+  6: ['corner-tl', 'corner-tr', 'corner-ml', 'corner-mr', 'corner-bl', 'corner-br'],
 };
 
 // 盤面四隅のミニプレイヤーパネルを #board-area に重ねて描画する（縦持ちスマホ専用）。
@@ -2653,8 +2909,8 @@ function buildPlayerPanel(
   // 開拓地数・都市数・手札枚数（コマは色つき画像・手札はカードCSSアイコン＝絵文字を排除）。
   const ckey = PLAYER_COLOR_KEY[pId] ?? 'red';
   const counts = el('span', 'stat-counts');
-  const sChip = statChip(houseImg(ckey), bd.settlements); sChip.title = '開拓地';
-  const cChip = statChip(cityImg(ckey), bd.cities); cChip.title = '都市';
+  const sChip = tintPieceImgs(statChip(houseImg(ckey), bd.settlements), ckey); sChip.title = '開拓地';
+  const cChip = tintPieceImgs(statChip(cityImg(ckey), bd.cities), ckey); cChip.title = '都市';
   const hChip = statChip(null, handTotal, 'stat-hand', 'ic-cards'); hChip.title = isCk(state) ? '手札（資源＋商品の枚数）' : '手札（枚数）';
   counts.append(sChip, cChip, hChip);
   // 交易と蛮族「Catan for Two」: trade token 保有数（公開情報）。

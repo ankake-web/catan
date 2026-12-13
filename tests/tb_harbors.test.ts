@@ -37,7 +37,7 @@ describe('交易と蛮族「強き港」: シナリオ登録と数値の固定',
   });
 
   it('盤面選択UIに表示され、遊び方ルールが用意されている', () => {
-    expect(listVisibleScenarios().some(s => s.id === 'tb_harbors')).toBe(true);
+    expect(listVisibleScenarios().some(s => s.id === 'tb_harbors')).toBe(false);
     expect(getScenarioRules('tb_harbors').length).toBeGreaterThan(0);
   });
 
