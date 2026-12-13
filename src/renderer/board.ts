@@ -211,10 +211,9 @@ export function boardBounds(state: GameState): { minX: number; maxX: number; min
 }
 
 // 港バッジ（タッチ端末）の張り出し量。boardContentScale の余白計算と描画で同じ値を使う。
-const HARBOR_BADGE_OFFSET_TOUCH = 27; // 辺の中点から海側へ押し出す距離
-const HARBOR_BADGE_H_TOUCH = 30;      // バッジの高さ
-// バッジ幅はラベル（「3:1」「2:1」＋資源アイコン）で決まる。実測の最大 77px に少し余裕を持たせる。
-const HARBOR_BADGE_W_TOUCH = 84;
+const HARBOR_BADGE_OFFSET_TOUCH = 35;
+const HARBOR_BADGE_H_TOUCH = 30;
+const HARBOR_BADGE_W_TOUCH = 66;
 
 // タイル群の中心を、指定した中心座標(centerX, centerY)へ合わせるオフセットを返す。
 function boardOffset(state: GameState, centerX: number, centerY: number): { ox: number; oy: number } {
@@ -229,11 +228,9 @@ function boardOffset(state: GameState, centerX: number, centerY: number): { ox: 
 // 大きい航海者マップで盤面が viewBox(800×700) を超えても自動で縮小して全タイルを表示する。
 export function boardContentScale(state: GameState, vbW: number, vbH: number, size: number): number {
   const b = boardBounds(state);
-  // 港バッジは辺の中点から海側へ off だけ押し出して描く（renderHarborBadge）ので、
+  // 港バッジは辺の中点から海側へ押し出して描くので、
   // その分も収めないと外周の港が viewBox の端で切れる（30ヘックス盤の最下段で顕在化した）。
-  // タッチ端末はバッジが大きい（off=27・高さ30）ので、そちらに合わせて余白を取る。
-  // バッジは中心が辺の中点から off だけ外に出るので、張り出しは off + バッジの半分。
-  // 横はバッジ幅、縦はバッジ高で効く量が違うため別々に見込む。
+  // タッチ端末の張り出しに合わせ、横には幅、縦には高さの半分を加える。
   const padX = 2 * (HARBOR_BADGE_OFFSET_TOUCH + HARBOR_BADGE_W_TOUCH / 2);
   const padY = 2 * (HARBOR_BADGE_OFFSET_TOUCH + HARBOR_BADGE_H_TOUCH / 2);
   const w = (b.maxX - b.minX) + size * 2 + padX;      // フラットトップ六角の横張り出し ±size
@@ -452,6 +449,8 @@ function renderHarbor(
   oy: number,
 ): SVGGElement {
   const g = svgEl('g');
+  g.classList.add('harbor');
+  g.style.setProperty('--harbor-color', HARBOR_COLOR[harbor.type]);
   const [va, vb] = harbor.vertexIds;
   const vA = state.vertices[va];
   const vB = state.vertices[vb];
@@ -469,47 +468,42 @@ function renderHarbor(
   // ラベル/バッジを「海側」へ少しオフセットして、港辺に敷かれた道(stroke-width 7)との被りを避ける。
   // 港辺が属する沿岸の陸ヘックス（両頂点が共有する陸タイル）の中心→辺中点 が外向き法線（海方向）。
   let lx = mx, ly = my;
-  const sharedTileId = vA.adjacentTileIds.find(t => vB.adjacentTileIds.includes(t));
-  const sharedTile = sharedTileId != null ? state.tiles[sharedTileId] : undefined;
+  const sharedTile = vA.adjacentTileIds.map(id => state.tiles[id])
+    .find(tile => tile && tile.type !== 'sea' && vB.adjacentTileIds.includes(tile.id));
   if (sharedTile) {
     const c = axialToPixel(sharedTile.coord);
-    let dx = mx - (c.x + ox), dy = my - (c.y + oy);
+    const dx = mx - (c.x + ox), dy = my - (c.y + oy);
     const len = Math.hypot(dx, dy) || 1;
-    const off = touch ? HARBOR_BADGE_OFFSET_TOUCH : 18;
+    const off = touch ? HARBOR_BADGE_OFFSET_TOUCH : 28;
     lx = mx + (dx / len) * off;
     ly = my + (dy / len) * off;
   }
 
-  // 港辺ライン（色付き・細め）。道(stroke 7)と同じ辺に重なるので、敷いた道が見えるよう細くする。
-  const line = svgEl('line');
-  line.classList.add('harbor-line');
-  setAttrs(line, { x1: ax, y1: ay, x2: bx, y2: by,
-    stroke: HARBOR_COLOR[harbor.type], 'stroke-width': touch ? 3.5 : 3 });
-  g.appendChild(line);
+  // 札から両端の交差点へ直接つなぐ。道路と区別できるよう海側だけに線を引く。
+  const bracket = svgEl('polyline');
+  const points = `${ax},${ay} ${lx},${ly} ${bx},${by}`;
+  setAttrs(bracket, { points });
+  bracket.classList.add('harbor-connection');
+  const outline = bracket.cloneNode() as SVGPolylineElement;
+  outline.classList.add('harbor-connection-outline');
+  g.append(outline, bracket);
 
-  // 頂点マーカー（港がどの交点に対応しているかを表示）
   for (const [cx, cy] of [[ax, ay], [bx, by]] as [number, number][]) {
     const dot = svgEl('circle');
     dot.classList.add('harbor-dot');
-    setAttrs(dot, { cx, cy, r: touch ? 6 : 5, fill: HARBOR_COLOR[harbor.type], opacity: 0.8 });
+    setAttrs(dot, { cx, cy, r: touch ? 6 : 5 });
     g.appendChild(dot);
   }
-
-  // バッジ中心(lx,ly)と辺中点(mx,my)を細い線で結び、どの港辺のレートかを示す（オフセットで離れても対応が分かる）。
-  const lead = svgEl('line');
-  setAttrs(lead, { x1: mx, y1: my, x2: lx, y2: ly,
-    stroke: HARBOR_COLOR[harbor.type], 'stroke-width': 1.5, opacity: 0.7 });
-  g.appendChild(lead);
 
   // 背景バッジ（タッチ端末では大きめに：中心(lx,ly)基準なので拡大しても中央のまま）。
   // 資源アイコン＋「2:1」を横並びで収める幅を確保する（文字は CSS の .harbor-label で拡大）。
   // バッジは羊皮紙色の札（fill #f5e8c0）＋港色の縁取り。3:1 は錨アイコン、2:1 は資源アイコンを左に置く。
   const resImg = HARBOR_RES_IMG[harbor.type];
-  const icoW = touch ? 22 : 16;        // 資源/錨アイコンの一辺
-  const gap = touch ? 3 : 2;           // アイコンと文字の間隔
-  const textW = touch ? 40 : 27;       // 「2:1」の概算幅（フォント拡大ぶんを見込む）
-  const padX = touch ? 6 : 5;
-  const badgeW = padX * 2 + textW + icoW + gap;
+  const icoW = touch ? 21 : 16;
+  const gap = 2;
+  const padX = touch ? 4 : 5;
+  const badgeW = touch ? HARBOR_BADGE_W_TOUCH : 55;
+  const textW = badgeW - padX * 2 - icoW - gap;
   const badgeH = touch ? HARBOR_BADGE_H_TOUCH : 22;
   const bg = svgEl('rect');
   bg.classList.add('harbor-badge');

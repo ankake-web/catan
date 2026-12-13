@@ -219,11 +219,7 @@ h1 {
   #board-area.corner-panels:has(.player-panel[data-pid="player5"]) .player-panel { max-height: 30vh; max-height: 30dvh; }
 }
 
-/* ボトムシートのハンドルは既定で非表示（スマホ用 media query 内でのみ表示）。
-   ※ media query より前に置く（後ろだと display:block を上書きしてしまう）。 */
-#ui-sheet-handle { display: none; }
-
-/* ---- 横持ちスマホ: 盤面を大きく＋四隅パネル＋操作は下部に浮かせる ---- */
+/* ---- 横持ちスマホ: 盤面と四隅パネルの下に操作欄を置く ---- */
 @media (orientation: landscape) and (max-height: 600px) and (max-width: 1199.98px) {
   body { align-items: stretch; }
   #app { padding: 2px; gap: 2px; }
@@ -261,7 +257,11 @@ h1 {
     line-height: 1.25;
     padding: 4px 6px;
   }
-  #board-area.corner-panels .player-panel .panel-meta,
+  #board-area.corner-panels .player-panel.panel-self {
+    max-height: 48vh;
+    max-height: 48dvh;
+  }
+  #board-area.corner-panels .player-panel h3 { margin-bottom: 4px; padding-bottom: 3px; }
   #board-area.corner-panels .player-panel .vp-breakdown,
   #board-area.corner-panels .player-panel .rank-badge { display: none; }
   /* 伏せ札の枚数（発展/進歩カード・商品）は公開情報。横持ちスマホの四隅パネルでも
@@ -271,6 +271,13 @@ h1 {
   #board-area.corner-panels .player-panel .panel-name {
     max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  #board-area.corner-panels .res-card-row { gap: 2px; }
+  #board-area.corner-panels .res-card { padding: 2px 0; }
+  #board-area.corner-panels .res-card-img { width: 16px; height: 16px; }
+  #board-area.corner-panels .ck-comm-row { gap: 2px; margin: 4px 0 2px; }
+  #board-area.corner-panels .ck-comm { gap: 2px; padding: 2px 3px; font-size: 0.75rem; }
+  #board-area.corner-panels .ck-comm-img { width: 14px; height: 14px; }
+  #board-area.corner-panels #board-zoom { left: calc((100% - var(--board-draw-width, 70%)) / 2 + 6px); }
   /* メニュー(☰)を小さめ＆上段パネルを少し下げて被りを回避 */
   #game-nav { top: 4px; right: 4px; }
   #board-area.corner-panels .player-panel[data-pid="player4"] { grid-column: 1; grid-row: 1; justify-self: end;   align-self: start; margin-top: 4px; }
@@ -285,122 +292,6 @@ h1 {
   #board-area.corner-panels:has(.player-panel[data-pid="player5"]) .player-panel[data-pid="player3"] { grid-row: 3; }
   #board-area.corner-panels .player-panel[data-pid="player5"] { grid-column: 1; grid-row: 2; justify-self: end;   align-self: center; }
   #board-area.corner-panels .player-panel[data-pid="player6"] { grid-column: 3; grid-row: 2; justify-self: start; align-self: center; }
-
-  /* 横持ちは四隅にフルパネルが出るので、シート内の重複表示は省く。 */
-  #ui .turn-order-bar, #ui .turn-titles { display: none; }
-  #ui > .player-panels { display: none; }
-
-  /* シート展開中は body 側に下方向のスクロール余地を確保し、
-     盤面を上へスクロールしてシート裏を覗けるようにする（内部スクロール依存を減らす）。 */
-  body.lsheet-open #app { padding-bottom: 58vh; padding-bottom: 58dvh; }
-  body.lsheet-open { scroll-padding-bottom: 58vh; scroll-padding-bottom: 58dvh; }
-}
-
-/* ---- 操作パネルのボトムシート（横持ち／縦持ちのスマホで共用） ----
-   縦持ちは「盤面 約314px ＋ 操作パネル 約487px」が可視域(約650px)に収まらず、
-   建設のたびに上下スクロールが必要だった。横持ち用に作ったこのシートを
-   縦持ちにもそのまま適用して、盤面と操作を同時に見えるようにする。
-   ※ 開閉は main.ts の updateLandscapeSheet()（body.lsheet-open）が担当。向きに依存しない。 */
-@media (orientation: landscape) and (max-height: 600px) and (max-width: 1199.98px),
-       (orientation: portrait) and (pointer: coarse) {
-  #ui-sheet-handle {
-    display: block;
-    position: fixed;
-    left: 50%; bottom: 2px;
-    transform: translateX(-50%);
-    z-index: 60;
-    width: min(72vw, 520px);
-    padding: 7px 12px;
-    border: 1px solid rgba(255,255,255,0.22);
-    border-radius: 12px;
-    background: rgba(12,14,20,0.92);
-    color: #fff;
-    font-size: 0.84rem;
-    font-weight: bold;
-    cursor: pointer;
-    backdrop-filter: blur(3px);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  #ui-sheet-handle.alert {
-    background: rgba(228,120,40,0.96);
-    border-color: #ffd089;
-    animation: sheetAlert 1s ease-in-out infinite;
-  }
-  @keyframes sheetAlert {
-    0%,100% { box-shadow: 0 0 0 rgba(255,180,80,0); }
-    50%     { box-shadow: 0 0 14px rgba(255,180,80,0.95); }
-  }
-
-  #ui {
-    position: fixed;
-    left: 50%; bottom: 44px;          /* ハンドルの上 */
-    transform: translateX(-50%);
-    width: min(74vw, 540px);
-    max-width: 540px;
-    max-height: 0;                    /* collapsed: 隠す */
-    overflow: hidden;
-    opacity: 0;
-    pointer-events: none;
-    z-index: 55;
-    padding: 0 8px;
-    background: rgba(10,12,18,0.93);
-    border: 1px solid rgba(255,255,255,0.16);
-    border-radius: 12px;
-    backdrop-filter: blur(3px);
-    flex-direction: column;
-    gap: 4px;
-    align-items: stretch;
-    transition: max-height 0.18s ease, opacity 0.18s ease, padding 0.18s ease;
-  }
-  body.lsheet-open #ui {
-    max-height: 56vh;                 /* expanded: 盤面を覆いすぎない上限 */
-    max-height: 56dvh;
-    overflow-y: auto;
-    opacity: 1;
-    pointer-events: auto;
-    padding: 8px;
-  }
-  #ui > .turn-panel { padding: 6px 8px; min-width: 0; max-width: none; flex: 0 0 auto; }
-
-  /* 操作パネル内の余白・間隔を詰めて内部スクロールを減らす */
-  #ui .turn-info-row, #ui .turn-phase-text, #ui .dice-result { margin: 1px 0; }
-  #ui .action-buttons { gap: 4px; }
-  #ui .action-buttons button { padding: 7px 10px; }
-  #ui .modal-panel { padding: 6px; }
-  #ui .modal-header { margin-bottom: 3px; }
-  /* 交易の資源選択を横並びでコンパクトに */
-  #ui .modal-res-row { gap: 3px; }
-  #ui .modal-res-cell { padding: 1px 2px; }
-  #ui .modal-res-cell .btn-small { width: 24px; height: 24px; }
-  #ui .modal-res-info { font-size: 0.7rem; }
-  #ui .trade-target-row { gap: 4px; }
-  #ui .trade-response-btns { gap: 6px; }
-}
-
-/* ---- 縦持ちスマホ向けのシート調整（横持ちとの差分だけ） ----
-   縦は横幅に余裕があるのでハンドル・シートを広く取り、ホームバー(safe-area)を避ける。
-   四隅フルパネルが出ないレイアウトなので、プレイヤーパネルはシート内に残す。 */
-@media (orientation: portrait) and (pointer: coarse) {
-  /* ハンドルは毎ターン押す主要ボタン。44px 以上を確保する。 */
-  #ui-sheet-handle {
-    width: min(94vw, 520px);
-    bottom: max(4px, env(safe-area-inset-bottom));
-    min-height: 46px;
-    padding: 10px 14px;
-    font-size: 0.92rem;
-  }
-  #ui {
-    width: min(96vw, 560px);
-    max-width: 560px;
-    bottom: calc(54px + env(safe-area-inset-bottom));
-  }
-  body.lsheet-open #ui { max-height: 54vh; max-height: 54dvh; }
-  /* 縦持ちは盤面下に回り込むレイアウト＝四隅フルパネルが無いので、シート内で見せる。 */
-  #ui > .player-panels { display: flex; }
-  /* ハンドルの下に盤面が潜らないよう、固定シートぶんの余白を確保する。 */
-  #app { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
-  /* 盤面はハンドル・メニューを避けた高さに収める（縦持ちは横幅が先に効くので通常は無影響）。 */
-  #board { max-height: calc(100vh - 130px); max-height: calc(100dvh - 130px); }
 }
 
 /* ---- タイル ---- */
@@ -535,10 +426,17 @@ html.reduce-motion .hex-tile.producing { animation: none; filter: brightness(1.5
 html.reduce-motion .building-downgrade { animation: none; filter: drop-shadow(0 0 12px #ff2a14) drop-shadow(0 0 24px #ff5a3a); }
 
 /* ---- 港 ---- */
-.harbor-line {
-  /* 港辺は道(stroke 7)と同じ辺に重なるため、点線を細く・隙間多めにして敷いた道が透けて見えるようにする。 */
-  stroke-dasharray: 3 9;
-  opacity: 0.75;
+.harbor { pointer-events: none; }
+.harbor-connection {
+  fill: none;
+  stroke: var(--harbor-color);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.harbor-connection-outline {
+  stroke: #1c282b;
+  stroke-width: 8;
 }
 .harbor-label {
   font-family: var(--font-display);
@@ -556,20 +454,19 @@ html.reduce-motion .building-downgrade { animation: none; filter: drop-shadow(0 
 .harbor-res-ic { pointer-events: none; }
 /* 港頂点マーカー */
 .harbor-dot {
-  fill: rgba(255,255,255,0.6);
-  stroke: none;
-  pointer-events: none;
+  fill: var(--harbor-color);
+  stroke: #1c282b;
+  stroke-width: 2;
 }
 
 /* タッチ端末（スマホ等）では数字・港ラベルのフォントを大きく読みやすく（PCは不変）。
    円/バッジのジオメトリは board.ts 側で拡大している。
    ※ フォント値は SVG ユーザー単位。viewBox 752 を 375px 幅の端末では約360pxで描くため、
-     実効サイズは約 0.51 倍になる。実画面で 12px 以上になる値を選ぶこと
-     （25px × 0.51 ≒ 12.7px / 24px × 0.51 ≒ 12.2px）。 */
+     実効サイズは約 0.51 倍になる。 */
 @media (pointer: coarse) {
   .token-number { font-size: 26px; }
   .token-dots   { font-size: 11px; }
-  .harbor-label { font-size: 24px; letter-spacing: -0.2px; }
+  .harbor-label { font-size: 23px; letter-spacing: -0.2px; }
 }
 
 /* ---- 頂点（開拓地/都市の建設候補点） ---- */
@@ -1108,15 +1005,16 @@ summary.has-ui-icon .ui-icon { margin-right: 6px; }
   .player-panels { flex-wrap: wrap; }
   .player-panel  { flex: 1 1 45%; }
 }
-/* スマホ縦持ち: 大きい方のプレイヤーパネルを「自分=大・上段（全幅）／他=小・下段の横並び」に。
-   盤面上のミニパネルは四隅(.corner-*)に戻し、この大パネル側で自他の大小を表現する。
-   ※ 四隅レイアウト(#board-area.corner-panels)では .player-panels が display:contents の
-     ためこの flex 指定は無効化され、デスクトップ/横持ちの四隅フルパネルには影響しない。 */
+/* 縦持ちは盤面のすぐ下で手札を確認し、操作欄の下に相手の詳細を並べる。 */
 @media (orientation: portrait) and (max-width: 700px) {
-  .player-panels { flex-wrap: wrap; gap: 6px; }
-  .player-panel.panel-self { flex: 1 1 100%; order: -1; }
-  .player-panel.panel-opp {
-    flex: 1 1 0;
+  #app { gap: 8px; }
+  #ui { flex-direction: row; align-items: stretch; gap: 6px; }
+  #ui > .player-panels { display: contents; }
+  #ui > .turn-panel { min-width: 0; max-width: none; }
+  #ui .player-panel.panel-self { flex: 0 0 100%; order: 0; }
+  #ui .player-panel.panel-opp {
+    order: 2;
+    flex: 1 1 28%;
     min-width: 0;
     font-size: 0.72rem;
     padding: 7px 6px;
@@ -3521,11 +3419,24 @@ html.reduce-motion .mini-panel.mine.bonus-flash { animation: none; }
 /* 5〜6人用拡張: 5人目/6人目は左右の中段へ（四隅だけでは足りない）。 */
 .corner-ml { top: 50%; left: 5px;  transform: translateY(-50%); }
 .corner-mr { top: 50%; right: 5px; transform: translateY(-50%); }
-/* スマホ縦持ち: 右上の ☰ メニューがミニパネル（プレイヤー名）に重なって読めなかったので、
-   上段2枚をメニューの下まで下げる。左右で高さが揃うよう tl/tr を同じ値にする。
-   ノッチ端末では #game-nav 自体が safe-area ぶん下がるので、その量も足す。 */
-@media (orientation: portrait) and (pointer: coarse) {
-  .corner-tl, .corner-tr { top: calc(46px + env(safe-area-inset-top)); }
+/* 縦持ちでは公開情報を盤面の下に並べ、港や交差点に重ねない。 */
+@media (orientation: portrait) and (max-width: 700px) {
+  #board-area.mini-mode > #board { margin-top: 0; }
+  #board-area.mini-mode .mini-panels {
+    position: static;
+    transform: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  #board-area.mini-mode .mini-panel {
+    position: static;
+    transform: none;
+    flex: 1 1 20%;
+    max-width: none;
+    min-width: 0;
+    padding-inline: 5px;
+  }
 }
 .mini-row1, .mini-row2 { display: flex; align-items: center; gap: 4px; max-width: 100%; }
 .mini-dot { width: 9px; height: 9px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.6); flex: 0 0 auto; }
