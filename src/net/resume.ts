@@ -74,7 +74,8 @@ export function decodeResumeCode(raw: string): ResumeInfo | null {
     if (!Array.isArray(arr) || arr.length < 3) return null;
     const [code, you, token] = arr;
     if (typeof code !== 'string' || typeof you !== 'string' || typeof token !== 'string') return null;
-    if (!code || !token || !/^player[1-4]$/.test(you)) return null;
+    // 5〜6人用拡張の player5/player6 も復帰できるよう 1〜6 を許可する。
+    if (!code || !token || !/^player[1-6]$/.test(you)) return null;
     return { code, you: you as PlayerId, token };
   } catch {
     return null;

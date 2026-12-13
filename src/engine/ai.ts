@@ -10,13 +10,13 @@ import {
   isCk, canBuildImprovement, canActivateKnight, canBuildKnight, canUpgradeKnight, canPlayProgress,
   robberAdjacentChasableVertexIds, plainCityVertexIds, progressDiscardCandidates,
 } from './citiesKnights';
-import { isSeaEdge, isLandVertex, isDistanceRuleOk } from './board';
-import { isUnclaimedNewIslandVertex } from './islands';
+import { isLandEdge, isSeaEdge, isLandVertex, isDistanceRuleOk } from './board';
+import { isHomeIslandVertex, isUnclaimedNewIslandVertex } from './islands';
 import { bestWonderAction } from './wonders';
 import { canAttackFortress, bestFortressShip, canPlayWarship } from './pirateIslands';
 import { canBankTrade, getEffectiveTradeRate } from './trade';
 import { calcVP, calcPublicVP, victoryTarget, calcLongestRoad } from './scoring';
-import { applyAction } from './game';
+import { applyAction, isFreeRoadPhase } from './game';
 import { tbEventStealTargets } from './tbEvents';
 import { tbSpendCost } from './tbTwo';
 
@@ -199,7 +199,54 @@ function roadEdgeValue(state: GameState, pid: PlayerId, edgeId: string): number 
 // 建設可能な道のうち最良の拡張先へ向かう辺。無ければ null。
 function bestRoadEdge(state: GameState, pid: PlayerId, rng: () => number): string | null {
   const edges = Object.keys(state.edges).filter(eid => canBuildRoad(state, pid, eid));
+  const difficulty = getDifficulty(state, pid);
+  if (difficulty === 'strong' || difficulty === 'elite') {
+    const player = state.players[pid]!;
+    const frontier = new Set(Object.values(state.edges)
+      .filter(e => e.road?.playerId === pid || e.ship?.playerId === pid)
+      .flatMap(e => [...e.vertexIds]));
+    const range = Math.min(3, player.remainingRoads);
+    const plans = edges.map(eid => ({
+      eid, score: player.remainingSettlements > 0
+        ? roadExpansionScore(state, pid, eid, frontier, range) : -Infinity,
+    })).filter(plan => Number.isFinite(plan.score));
+    if (plans.length > 0) return pickByScore(plans, plan => plan.score, rng).eid;
+    // 無料道と初期配置では、開拓候補が遠くても合法な道を置く。
+    if (state.phase === 'MAIN' && state.roadBuildingRoadsRemaining === 0) return null;
+  }
   return edges.length > 0 ? pickByScore(edges, eid => roadEdgeValue(state, pid, eid), rng) : null;
+}
+
+// 目の前の交差点に加え、その先の実際に開拓できる地点を最長3本まで探す。
+function roadExpansionScore(
+  state: GameState, pid: PlayerId, firstEdgeId: string, frontier: Set<string>, range: number,
+): number {
+  const seen = new Set(frontier);
+  const queue = state.edges[firstEdgeId]!.vertexIds
+    .filter(vid => !seen.has(vid)).map(vid => ({ vid, steps: 1 }));
+  let best = -Infinity;
+  for (const { vid, steps } of queue) {
+    if (seen.has(vid)) continue;
+    seen.add(vid);
+    const vertex = state.vertices[vid]!;
+    if (vertex.building || (vertex.knight && vertex.knight.playerId !== pid)) continue;
+    if (!vertex.knight && isOpenLandSpot(state, vid)
+        && (!state.numberHexOnly || vertex.adjacentTileIds.some(tid => state.tiles[tid]?.number != null))
+        && (!state.noIslandSettlement || isHomeIslandVertex(state, vid))
+        && !Object.values(state.fortresses ?? {}).some(f => !f.captured && f.vertexId === vid)
+        && !vertex.adjacentEdgeIds.some(eid => state.edges[eid]?.road?.damaged)) {
+      best = Math.max(best, evaluateExpansionVertex(state, pid, vid) - (steps - 1) * 3);
+    }
+    if (steps === range) continue;
+    for (const edgeId of vertex.adjacentEdgeIds) {
+      if (edgeId === firstEdgeId) continue;
+      const edge = state.edges[edgeId]!;
+      if (edge.road || edge.ship || !isLandEdge(edge, state.vertices, state.tiles)) continue;
+      const next = edge.vertexIds.find(v => v !== vid)!;
+      if (!seen.has(next)) queue.push({ vid: next, steps: steps + 1 });
+    }
+  }
+  return best;
 }
 
 // ============================================================
@@ -361,7 +408,7 @@ function soleVpLeader(state: GameState): PlayerId | null {
   let leader: PlayerId | null = null;
   let tie = false;
   for (const pid of state.playerOrder) {
-    const vp = calcVP(state, pid);
+    const vp = calcPublicVP(state, pid);
     if (vp > best) { best = vp; leader = pid; tie = false; }
     else if (vp === best) tie = true;
   }
@@ -435,7 +482,7 @@ export function evaluateTradeOffer(
   // 利敵回避: 起案者が単独首位かつ勝利間近なら見送る
   const leader = soleVpLeader(state);
   if (leader === initiatorId && initiatorId !== responderId
-      && calcVP(state, initiatorId) >= victoryTarget(state) - 3) {
+      && calcPublicVP(state, initiatorId) >= victoryTarget(state) - 3) {
     return false;
   }
   return true;
@@ -488,16 +535,39 @@ export function chooseAction(state: GameState, pid: PlayerId, opts?: AiOpts): Ac
   if (state.turnPhase === 'EVENT_STEAL')   return chooseEventSteal(state, pid);
   if (state.turnPhase === 'EVENT_DAMAGE')  return chooseEventDamage(state, pid);
 
+  // 5〜6人用拡張の特別建設フェイズ: 行動するのは待ち行列の先頭（手番プレイヤーではない）。
+  // 建設と発展カード購入だけを行い、やることが無くなったらパスする（交易は禁止なので提案もしない）。
+  if (state.turnPhase === 'SPECIAL_BUILD') {
+    if (state.sbpQueue?.[0] !== pid) return null;
+    const city = bestCityVertex(state, pid, rng);
+    if (city) return { type: 'BUILD_CITY', vertexId: city };
+    const settlement = bestSettlementVertex(state, pid, rng);
+    if (settlement) return { type: 'BUILD_SETTLEMENT', vertexId: settlement };
+    const road = bestRoadEdge(state, pid, rng);
+    if (road) return { type: 'BUILD_ROAD', edgeId: road };
+    if (state.devDeck.length > 0 && hasEnoughResources(state.players[pid]!.hand, BUILD_COSTS.dev_card)) {
+      return { type: 'BUY_DEV_CARD' };
+    }
+    return { type: 'PASS_SPECIAL_BUILD', playerId: pid };
+  }
+
   if (state.playerOrder[state.currentPlayerIndex] !== pid) return null;
 
   const player = state.players[pid];
   if (!player) return null;
 
   switch (state.turnPhase) {
-    case 'PRE_ROLL':    return choosePreRollAction(state, pid);
+    case 'PRE_ROLL':    return isFreeRoadPhase(state)
+      ? chooseTradeBuildAction(state, pid, true, rng) : choosePreRollAction(state, pid);
     case 'ROBBER':      return chooseRobberAction(state, pid, rng);
     case 'TB_NEUTRAL':  return chooseTbNeutral(state, pid, rng); // 交易と蛮族「Catan for Two」: 中立コマの配置（手番プレイヤーが解決）
-    case 'TRADE_BUILD': return chooseTradeBuildAction(state, pid, opts?.skipPlayerTrade ?? false, rng);
+    case 'TRADE_BUILD': {
+      // 騎士と商人5〜6人の「2番の城」はストックとしか交易できない。提案してもエンジンに弾かれ、
+      // CPU が同じ提案を繰り返して進行が止まるので、AI 側でもプレイヤー間交易を封じる。
+      const noPlayerTrade = (opts?.skipPlayerTrade ?? false)
+        || (state.ckCastleTurns === true && state.ckCastleRole === 2);
+      return chooseTradeBuildAction(state, pid, noPlayerTrade, rng);
+    }
     default:            return null;
   }
 }
@@ -544,7 +614,8 @@ function chooseSetupAction(state: GameState, pid: PlayerId, rng: () => number): 
       return { type: 'BUILD_ROAD', edgeId: valid[Math.floor(rng() * valid.length)]! };
     }
     // 直前に置いた開拓地から、良い拡張先（新資源・高pip）へ向かう辺を選ぶ。
-    return { type: 'BUILD_ROAD', edgeId: pickByScore(valid, eid => roadEdgeValue(state, pid, eid), rng) };
+    const edgeId = bestRoadEdge(state, pid, rng);
+    return edgeId ? { type: 'BUILD_ROAD', edgeId } : null;
   }
 
   return null;
@@ -557,6 +628,10 @@ function chooseSetupAction(state: GameState, pid: PlayerId, rng: () => number): 
 function choosePreRollAction(state: GameState, pid: PlayerId): Action {
   const player = state.players[pid]!;
   const difficulty = getDifficulty(state, pid);
+
+  // 5〜6人用拡張: 他人の手番（特別建設フェイズ）で勝利点に届いた場合、自動勝利は抑止されている。
+  // 自分の手番が来たら真っ先に勝利宣言する（公式:「勝利宣言は自分のターンでのみ」）。
+  if (calcVP(state, pid) >= victoryTarget(state)) return { type: 'DECLARE_VICTORY' };
 
   // 騎士と商人: 錬金術師(alchemist)は振る前に使う。使える状況なら振る前に使用。
   if (difficulty !== 'weak' && isCk(state)) {
@@ -817,7 +892,7 @@ function robberHexScore(state: GameState, tileId: string, pid: PlayerId): number
   if (selfOnTile(state, tileId, pid)) return -Infinity;
   const opps = opponentsOnTile(state, tileId, pid);
   if (opps.length === 0) return -Infinity;
-  const maxThreat = opps.reduce((m, o) => Math.max(m, calcVP(state, o)), 0);
+  const maxThreat = opps.reduce((m, o) => Math.max(m, calcPublicVP(state, o)), 0);
   return tilePip(state, tileId) * (1 + maxThreat);
 }
 
@@ -855,7 +930,7 @@ export function chooseStealTarget(
     // 交易と蛮族「親切な盗賊」: 公開VP2以下の相手からは奪えない（砂漠フォールバック時に効く）。
     .filter(o => !state.friendlyRobber || !isFriendlyRobberProtected(state, o));
   if (opps.length === 0) return null;
-  return pickByScore(opps, o => robbableCardCount(state, o) + calcVP(state, o) * 2, rng);
+  return pickByScore(opps, o => robbableCardCount(state, o) + calcPublicVP(state, o) * 2, rng);
 }
 
 // ============================================================
@@ -1381,7 +1456,7 @@ function chooseTradeBuildStrong(state: GameState, pid: PlayerId, skipPlayerTrade
   }
 
   // 8. 余剰を貯め込まない: 余った資源をバンク交易で発展カード等に変換（建設可能化）
-  const useSurplus = tryBankTrade(state, pid);
+  const useSurplus = tryBankTradeStrong(state, pid, true);
   if (useSurplus) return useSurplus;
 
   return { type: 'END_TURN' };
@@ -1462,9 +1537,18 @@ function tryBankTrade(state: GameState, pid: PlayerId): Action | null {
 }
 
 // 強AI用: 余剰リソース優先・都市・開拓地のみを目標とした交易
-function tryBankTradeStrong(state: GameState, pid: PlayerId): Action | null {
+function tryBankTradeStrong(state: GameState, pid: PlayerId, includeDevCards = false): Action | null {
   const player = state.players[pid]!;
-  const costs = [BUILD_COSTS.city, BUILD_COSTS.settlement];
+  const goals = [
+    { cost: BUILD_COSTS.city, legal: canBuildCity },
+    { cost: BUILD_COSTS.settlement, legal: canBuildSettlement },
+  ];
+  const costs = goals.filter(({ cost, legal }) => {
+    // 先に資源が揃った場合に本当に建てられる場所があるか確認する。
+    const projected = { ...state, players: { ...state.players, [pid]: { ...player, hand: cost } } };
+    return Object.keys(state.vertices).some(vid => legal(projected, pid, vid));
+  }).map(({ cost }) => cost);
+  if (includeDevCards && !isCk(state) && state.devDeck.length > 0) costs.push(BUILD_COSTS.dev_card);
 
   for (const cost of costs) {
     if (hasEnoughResources(player.hand, cost)) continue;

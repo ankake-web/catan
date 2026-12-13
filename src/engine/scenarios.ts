@@ -12,8 +12,8 @@
 
 import type { AxialCoord, Tile, TileId, TileType, Harbor, HarborType, ScenarioRules, EdgeTokenKind } from '../types';
 import { HEX_DIRECTIONS } from '../constants';
-import { getAllTileCoords, getHexRegion, tileId, parseTileId, edgeTileIds, type BoardGeometry } from './board';
-import { createRandomBoard } from './setup';
+import { getAllTileCoords, getExt56TileCoords, getHexRegion, tileId, parseTileId, edgeTileIds, type BoardGeometry } from './board';
+import { createRandomBoard, EXT56_BOARD_OPTIONS } from './setup';
 
 export type ScenarioId =
   | 'classic'
@@ -41,6 +41,8 @@ export type ScenarioId =
   | 'tb_harbors'               // 交易と蛮族「強き港(Harbors of Catan / Strongest Ports)」変種（基本盤＋2VPタイル・11点）
   | 'tb_event_cards'           // 交易と蛮族「イベントカード(Catan Event Cards)」変種（基本盤＋ダイス→カード置換・10点）
   | 'tb_catan_for_two'         // 交易と蛮族「Catan for Two（2人用）」変種（基本盤＋中立2人＋trade token・10点）
+  | 'classic_56'               // 5〜6人用拡張（30ヘックス盤＋特別建設フェイズ・10点）
+  | 'cities_knights_56'        // 都市と騎士 5〜6人用拡張（30ヘックス盤＋1番/2番の城の二重手番・13点）
   | 'cities_knights';
 
 export interface ScenarioBoard {
@@ -1474,8 +1476,53 @@ const tbCatanForTwo: Scenario = {
   rules: { catanForTwo: true },
 };
 
+// ============================================================
+// 5〜6人用拡張（公式・GP版）。30ヘックス盤＋特別建設フェイズ。
+// 地形30枚（森6/畑6/牧草6/丘5/山5/砂漠2）・数字チップ28枚・港11か所。
+// 砂漠が2枚あり、盗賊はそのうち1枚から開始する（assignTileTypes が両方に hasRobber を立てないよう
+// build 側で1枚に絞る）。
+// ============================================================
+function build56(geo: BoardGeometry, rng: () => number): ScenarioBoard {
+  const board = createRandomBoard(geo, rng, EXT56_BOARD_OPTIONS);
+  // 砂漠2枚のうち盗賊は1枚だけ。説明書は「盗賊は2つある砂漠のどちらか一方に置きます」なので
+  // どちらに置くかは毎回ランダムに決める（先に列挙された側へ固定しない）。
+  const deserts = Object.values(board.tiles).filter(t => t.type === 'desert');
+  if (deserts.length > 1) {
+    const keep = Math.floor(rng() * deserts.length);
+    deserts.forEach((t, i) => { t.hasRobber = i === keep; });
+  }
+  return board;
+}
+
+const classic56: Scenario = {
+  id: 'classic_56',
+  name: '基本：5〜6人用',
+  description: '5〜6人用拡張の30タイル盤。港11・数字チップ28枚。手番の後に全員が建設できる「特別建設フェイズ」つき（10点で勝利）。',
+  category: 'basic',
+  recommendedPlayers: '6人', // 5人でも遊べるが、拡張盤はフル対戦の6人がおすすめ（既存の言い切り表記に合わせる）
+  coords: () => getExt56TileCoords(),
+  build: build56,
+  rules: { extension56: true, specialBuildPhase: true },
+};
+
+const citiesKnights56: Scenario = {
+  id: 'cities_knights_56',
+  name: '都市と騎士：5〜6人用',
+  description: '5〜6人用拡張の30タイル盤で「都市と騎士」。1番／2番の城を持つ2人が連続で手番を行う（13点で勝利）。',
+  category: 'cities_knights',
+  recommendedPlayers: '6人', // 5人でも遊べるが、拡張盤はフル対戦の6人がおすすめ（既存の言い切り表記に合わせる）
+  coords: () => getExt56TileCoords(),
+  build: build56,
+  victoryTarget: 13,
+  expansion: 'cities_knights',
+  // C&K の5-6人は特別建設フェイズではなく「1番/2番の城」の二重手番を使う（GP版 都市と騎士5-6人用拡張）。
+  rules: { extension56: true, ckCastleTurns: true },
+};
+
 const SCENARIOS: Record<ScenarioId, Scenario> = {
   classic,
+  classic_56: classic56,
+  cities_knights_56: citiesKnights56,
   // 公式航海者シナリオ
   seafarers_newshores: seafarersNewShores,
   seafarers_drought: seafarersDrought,
@@ -1603,6 +1650,16 @@ const SCENARIO_RULES: Record<ScenarioId, string[]> = {
     '都市は森=紙・牧草=布・山=金貨の商品を産む。商品で都市改善（交易/政治/科学）をレベルアップ。',
     'レベル4で都市が「メトロポリス」になり +4点。蛮族が攻めてきたら、起動した騎士の合計で守る。',
   ],
+  classic_56: [
+    '10点で勝ち。5〜6人用拡張の30タイル盤（砂漠2つ・港11・数字チップ28枚）。',
+    '誰かの手番が終わるたびに「特別建設フェイズ」。手番でない人も左隣から順に、街道・開拓地・都市の建設と発展カードの購入ができる。',
+    '特別建設フェイズでは交易は一切できない（銀行・港・プレイヤー間すべて不可）。買った発展カードは自分の次の手番から使える。',
+  ],
+  cities_knights_56: [
+    '13点で勝ち。5〜6人用拡張の30タイル盤で「都市と騎士」を遊ぶ。',
+    '「1番の城」のプレイヤーがダイスを振って通常の手番を行い、続けて「2番の城」（3つ隣のプレイヤー）が手番を行う。',
+    '2番の城の手番ではダイスを振らず、交易は銀行とだけ（プレイヤー間の交易は不可）。終わると両方の城が左隣へ移る。',
+  ],
   ck_seafarers_newshores: [
     '17点で勝ち。「新たな海岸を目指して」の航海に「都市と騎士」拡張を足した複合シナリオ。',
     '中央の本島から船で四方の小島へ。新しい島への初入植ごとに +2点（島ボーナス）。',
@@ -1678,28 +1735,12 @@ export function listScenarios(): ReadonlyArray<ScenarioInfo> {
 const VISIBLE_SCENARIO_IDS: ReadonlySet<ScenarioId> = new Set<ScenarioId>([
   'classic',
   'cities_knights',
-  // 航海者（公式アプリ準拠で画像から再構築済み）
-  'seafarers_newshores',
-  'seafarers_drought',
-  'seafarers_treasure',
-  'seafarers_fourislands',
-  'seafarers_fogislands',
-  'seafarers_oceania',
-  'seafarers_throughdesert',
-  'seafarers_greatercatan',
-  // 都市と騎士 × 航海者 コンボ
-  'ck_seafarers_newshores',
-  'ck_seafarers_oceania',
-  'ck_seafarers_greatercatan',
-  // 基本ゲーム＋砂漠探索
-  'oasis',
-  // 交易と蛮族
-  'tb_friendly_robber',
-  'tb_harbors',
-  'tb_event_cards',
-  'tb_catan_for_two',
 ]);
+
+export function isPublicScenario(id: unknown): id is ScenarioId {
+  return typeof id === 'string' && VISIBLE_SCENARIO_IDS.has(id as ScenarioId);
+}
 /** 盤面選択UIに表示するシナリオ一覧（listScenarios のうち VISIBLE のみ）。 */
 export function listVisibleScenarios(): ReadonlyArray<ScenarioInfo> {
-  return listScenarios().filter(s => VISIBLE_SCENARIO_IDS.has(s.id));
+  return listScenarios().filter(s => isPublicScenario(s.id));
 }

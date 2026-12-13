@@ -7,6 +7,7 @@ import { RESOURCE_TYPES, TB_ROAD_REPAIR_COST } from '../constants';
 import { canBuildRoad, canBuildShip, canBuildSettlement, canBuildCity, canMoveShip, isShipMovable } from '../engine/actions';
 import { canMoveKnight, isKnightMovable, robberAdjacentChasableVertexIds, canBuildKnight, canActivateKnight, canUpgradeKnight, merchantTileIds, inventorTiles, bishopTileIds, diplomatRemovableRoads, deserterTargets, deserterPlacementTargets, medicineSettlements, metropolisCityChoices, smithKnightTargets, engineerWallCities, intrigueKnightTargets } from '../engine/citiesKnights';
 import { getPirateRobbablePlayerIds, robbableCardCount, pirateRobbableCount, getRobberMoveTargets, isFriendlyRobberProtected } from '../engine/robber';
+import { actingPlayer, isBuildPhase, isFreeRoadPhase } from '../engine/game';
 
 // 公開情報での奪取可能枚数（LANではマスクされ handCount/commodityCount に枚数が入る。
 // 騎士と商人では商品も奪取対象なので合算する）。エンジンの判定と一致させる。
@@ -39,16 +40,15 @@ const EDGE_TAP_RADIUS = 26;
 function wantsSettlement(state: GameState, mode: BuildMode): boolean {
   const isSetup = state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD';
   if (isSetup) return state.setupSubPhase === 'PLACE_SETTLEMENT';
-  return state.phase === 'MAIN' && state.turnPhase === 'TRADE_BUILD' && mode === 'settlement';
+  return state.phase === 'MAIN' && isBuildPhase(state) && mode === 'settlement';
 }
 function wantsCity(state: GameState, mode: BuildMode): boolean {
-  return state.phase === 'MAIN' && state.turnPhase === 'TRADE_BUILD' && mode === 'city';
+  return state.phase === 'MAIN' && isBuildPhase(state) && mode === 'city';
 }
 function wantsRoad(state: GameState, mode: BuildMode): boolean {
   const isSetup = state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD';
   if (isSetup) return state.setupSubPhase === 'PLACE_ROAD';
-  return state.phase === 'MAIN' && state.turnPhase === 'TRADE_BUILD'
-    && (mode === 'road' || state.roadBuildingRoadsRemaining > 0);
+  return isFreeRoadPhase(state) || (state.phase === 'MAIN' && isBuildPhase(state) && mode === 'road');
 }
 // 航海者: 船の配置を受け付けるか。
 //   - 初期配置(SETUP)の2個目: 海岸の開拓地なら道の代わりに船を置ける（公式航海者ルール）。
@@ -56,8 +56,7 @@ function wantsRoad(state: GameState, mode: BuildMode): boolean {
 function wantsShip(state: GameState, mode: BuildMode): boolean {
   const isSetup = state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD';
   if (isSetup) return state.setupSubPhase === 'PLACE_ROAD';
-  return state.phase === 'MAIN' && state.turnPhase === 'TRADE_BUILD'
-    && (mode === 'ship' || state.roadBuildingRoadsRemaining > 0);
+  return isFreeRoadPhase(state) || (state.phase === 'MAIN' && state.turnPhase === 'TRADE_BUILD' && mode === 'ship');
 }
 
 // ============================================================
@@ -476,7 +475,8 @@ export function attachBoardEvents(
     if (!canAct()) return;
     const target = e.target as SVGElement;
     const state = getState();
-    const pid = state.playerOrder[state.currentPlayerIndex]!;
+    // 5〜6人用拡張の特別建設フェイズでは、手番外の待ち行列の先頭が建設する。
+    const pid = actingPlayer(state);
     const mode = getBuildMode();
 
     // ---- 盗賊フェーズ: タイル。直接ヒット優先、外したら最近傍タイルへスナップ（光ったタイルを選びやすく）----
@@ -878,7 +878,7 @@ function bothPiecesOffered(state: GameState, mode: BuildMode): boolean {
   const isSetup = state.phase === 'SETUP_FORWARD' || state.phase === 'SETUP_BACKWARD';
   if (isSetup) return state.setupSubPhase === 'PLACE_ROAD';
   if (mode === 'ship') return false;
-  return state.turnPhase === 'TRADE_BUILD' && state.roadBuildingRoadsRemaining > 0;
+  return isFreeRoadPhase(state);
 }
 
 // 辺への配置（道/船どちらもありうる場面の入口）。海岸の辺で道も船も置けるなら
@@ -1170,7 +1170,7 @@ function resolveVertexAction(state: GameState, pid: PlayerId, mode: BuildMode, v
   if (isSetup && state.setupSubPhase === 'PLACE_SETTLEMENT') {
     return canBuildSettlement(state, pid, vertexId) ? { type: 'BUILD_SETTLEMENT', vertexId } : null;
   }
-  if (state.phase === 'MAIN' && state.turnPhase === 'TRADE_BUILD') {
+  if (state.phase === 'MAIN' && isBuildPhase(state)) {
     if (mode === 'settlement' && canBuildSettlement(state, pid, vertexId)) return { type: 'BUILD_SETTLEMENT', vertexId };
     if (mode === 'city' && canBuildCity(state, pid, vertexId)) return { type: 'BUILD_CITY', vertexId };
   }
@@ -1183,10 +1183,8 @@ function resolveEdgeAction(state: GameState, pid: PlayerId, mode: BuildMode, edg
   if (isSetup && state.setupSubPhase === 'PLACE_ROAD') {
     return canBuildRoad(state, pid, edgeId) ? { type: 'BUILD_ROAD', edgeId } : null;
   }
-  if (state.phase === 'MAIN' && state.turnPhase === 'TRADE_BUILD') {
-    if ((mode === 'road' || state.roadBuildingRoadsRemaining > 0) && canBuildRoad(state, pid, edgeId)) {
-      return { type: 'BUILD_ROAD', edgeId };
-    }
+  if (wantsRoad(state, mode) && canBuildRoad(state, pid, edgeId)) {
+    return { type: 'BUILD_ROAD', edgeId };
   }
   return null;
 }

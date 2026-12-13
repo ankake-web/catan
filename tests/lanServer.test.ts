@@ -292,7 +292,7 @@ describe('lanServer integration (M8)', () => {
     expect(joined.you).toBe('player2');
   }, 12_000);
 
-  it('ホストが盤面シナリオを選ぶと、開始される盤面に反映される（航海者=海タイルあり）', async () => {
+  it('公開中の盤面と救済設定を対局へ反映し、非公開の盤面は選べない', async () => {
     await startServer();
     const host = await connect();
     const hjP = host.next(isType('joined'));
@@ -304,16 +304,17 @@ describe('lanServer integration (M8)', () => {
     guest.send({ t: 'join', code: hj.code, name: 'Bob' });
     await gjP;
 
-    // ホストが群島(航海者)を選択 → lobby に反映を確認
-    const lobP = host.next(m => m.t === 'lobby' && (m as { scenario?: string }).scenario === 'seafarers_archipelago');
-    host.send({ t: 'setConfig', scenario: 'seafarers_archipelago' });
+    const lobP = guest.next(m => m.t === 'lobby' && m.scenario === 'cities_knights' && m.relief?.droughtAid === true);
+    host.send({ t: 'setConfig', scenario: 'cities_knights', relief: { droughtAid: true, friendlyRobber: true } });
     const lob = await lobP as Extract<ServerMessage, { t: 'lobby' }>;
-    expect(lob.scenario).toBe('seafarers_archipelago');
+    expect(lob.relief).toEqual({ droughtAid: true, friendlyRobber: true });
+    host.send({ t: 'setConfig', scenario: 'seafarers_archipelago' });
 
-    // 開始 → 配信 state が航海者盤面（海タイルあり）
     const sP = host.next(isType('started'));
     host.send({ t: 'start' });
     const started = await sP as Extract<ServerMessage, { t: 'started' }>;
-    expect(Object.values(started.state.tiles).some(t => t.type === 'sea')).toBe(true);
+    expect(started.state.expansion).toBe('cities_knights');
+    expect(started.state.friendlyRobber).toBe(true);
+    expect(started.state.droughtAid?.used).toEqual([]);
   }, 12_000);
 });

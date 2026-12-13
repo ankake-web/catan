@@ -15,6 +15,11 @@
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="ja_JP" />
   <title>カタン</title>
+  <!-- 表示用Webフォント（見出し・数字のみ。本文は端末フォント）: 欧数字=Cinzel / 和文=しっぽり明朝B1。
+       読み込めない環境では style.css の --font-display が端末の明朝→serif に落ちる。 -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Shippori+Mincho+B1:wght@600;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>

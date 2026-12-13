@@ -491,25 +491,25 @@ describe('発展カード使用タイミング', () => {
     });
   }
 
-  // ダイス前に意味があるのは盗賊を動かせる騎士だけ。進歩カード3種はダイス前に使う実益が
-  // なく（収穫/独占はむしろ7で自分が捨て札になる無駄手）、ダイス後のみに限定する。
   it('ダイス前に騎士は使える', () => {
     expect(() => applyAction(preRoll('knight'), { type: 'PLAY_KNIGHT' })).not.toThrow();
   });
 
-  it('ダイス前に年の豊穣は使えない', () => {
-    expect(() => applyAction(preRoll('year_of_plenty'), { type: 'PLAY_YEAR_OF_PLENTY', resources: ['wood', 'grain'] }))
-      .toThrow('must roll dice first');
+  it('ダイス前に年の豊穣を使ってからダイスを振れる', () => {
+    const s = applyAction(preRoll('year_of_plenty'), { type: 'PLAY_YEAR_OF_PLENTY', resources: ['wood', 'grain'] });
+    expect(s.devCardPlayedThisTurn).toBe(true);
+    expect(s.turnPhase).toBe('PRE_ROLL');
   });
 
-  it('ダイス前に独占は使えない', () => {
+  it('ダイス前に独占を使える', () => {
     expect(() => applyAction(preRoll('monopoly'), { type: 'PLAY_MONOPOLY', resource: 'wood' }))
-      .toThrow('must roll dice first');
+      .not.toThrow();
   });
 
-  it('ダイス前に街道建設は使えない', () => {
-    expect(() => applyAction(preRoll('road_building'), { type: 'PLAY_ROAD_BUILDING' }))
-      .toThrow('must roll dice first');
+  it('ダイス前に街道建設を使ったら、解決してからダイスを振る', () => {
+    const s = applyAction(preRoll('road_building'), { type: 'PLAY_ROAD_BUILDING' });
+    expect(() => applyAction(s, { type: 'ROLL_DICE' })).toThrow('finish road building first');
+    expect(() => applyAction(applyAction(s, { type: 'FINISH_ROAD_BUILDING' }), { type: 'ROLL_DICE' })).not.toThrow();
   });
 
   it('ダイス後（diceRolledThisTurn=true）なら年の豊穣・独占・街道建設が使える', () => {

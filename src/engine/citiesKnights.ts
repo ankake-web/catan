@@ -29,7 +29,7 @@ import {
 import { calcVP, updateLongestRoad } from './scoring';
 import { canBuildRoad } from './actions';
 import { computeGoldPicks } from './dice';
-import { moveRobber, stealResource, robbableCardCount } from './robber';
+import { getRobberMoveTargets, isFriendlyRobberProtected, moveRobber, stealResource, robbableCardCount } from './robber';
 
 // ============================================================
 // 小ヘルパ（資源・商品の支払い）
@@ -350,7 +350,7 @@ export function canBuildCityWall(state: GameState, pid: PlayerId, vid: VertexId)
   if (!isCk(state)) return false;
   const p = state.players[pid]; const b = state.vertices[vid]?.building;
   if (!p || !b || b.playerId !== pid || b.type !== 'city') return false;
-  if (b.metropolis || (b as { wall?: boolean }).wall) return false; // 既に城壁/メトロポリス
+  if ((b as { wall?: boolean }).wall) return false; // 既に城壁あり（メトロポリスの下にも建てられる=公式）
   if (wallCount(state, pid) >= CK_MAX_WALLS) return false;
   return canPayRes(p.hand, CK_COSTS.cityWall);
 }
@@ -365,7 +365,7 @@ export function buildCityWall(state: GameState, pid: PlayerId, vid: VertexId): G
 }
 
 // 7の捨て札しきい値は robber.ts の discardThreshold が一元管理する
-// （城壁/メトロポリス1つにつき+2）。ここでは重複定義しない。
+// （城壁1つにつき+2。メトロポリスは数えない）。ここでは重複定義しない。
 
 // ============================================================
 // イベントダイス・蛮族
@@ -428,11 +428,15 @@ export function resolveBarbarianAttack(state: GameState): GameState {
         for (const w of winners) {
           const deck = chooseBarbarianTieDeck(work);
           if (!deck) continue;
-          const held = players[w]!.progressCards ?? [];
           const card = work[deck].shift()!;
-          const newHeld = [...held, card];
-          players[w] = { ...players[w]!, progressCards: newHeld };
           touched = true;
+          if (isVpProgress(card.type)) {
+            // 公式: VPカードは引いた瞬間に表向きで公開され即+1VP（手札に入らない）。
+            players[w] = { ...players[w]!, progressVP: (players[w]!.progressVP ?? 0) + 1 };
+            continue;
+          }
+          const newHeld = [...(players[w]!.progressCards ?? []), card];
+          players[w] = { ...players[w]!, progressCards: newHeld };
           if (newHeld.filter(c => !isVpProgress(c.type)).length > PROGRESS_HAND_LIMIT) tieOverflow.push(w);
         }
         if (touched) progressDecks = work;
@@ -563,9 +567,16 @@ function drawProgressCards(state: GameState, color: CkTrack, redDie: number): Ga
     const lvl = p.improvements?.[color] ?? 0;
     if (lvl < 1 || lvl + 1 < redDie) continue;        // Lv0は不可。赤 ≦ Lv+1 のみ。
     if (deck.length === 0) break;
+    const card = deck.shift()!;
+    if (isVpProgress(card.type)) {
+      // 公式: VPカード(印刷機/憲法)は引いた瞬間に表向きで公開され即+1VP。手札には入らない
+      // （スパイに盗まれず、上限4にも数えない）。カードは場に出たままデッキへ戻らない。
+      players[pid] = { ...p, progressVP: (p.progressVP ?? 0) + 1 };
+      changed = true;
+      continue;
+    }
     // 公式: 上限(4・VPカード除外)を超えても引いてよく、その場合は1枚を選んで捨てる。
-    const held = p.progressCards ?? [];
-    const newHeld = [...held, deck.shift()!];
+    const newHeld = [...(p.progressCards ?? []), card];
     players[pid] = { ...p, progressCards: newHeld };
     changed = true;
     if (newHeld.filter(c => !isVpProgress(c.type)).length > PROGRESS_HAND_LIMIT) overflow.push(pid);
@@ -705,27 +716,31 @@ export function deserterTargets(state: GameState, pid: PlayerId): string[] {
 export function deserterPlacementTargets(state: GameState, pid: PlayerId): string[] {
   return Object.keys(state.vertices).filter(vid => canPlaceKnightVertex(state, pid, vid));
 }
-/** smith: 1段昇格できる自分の騎士頂点ID一覧（強度<3。盤面選択の候補・最大2体まで選ぶ）。 */
+/** smith: 1段昇格できる自分の騎士頂点ID一覧（強度<3。盤面選択の候補・最大2体まで選ぶ）。
+ * 公式: 強度2→3（最強騎士）は要塞（政治Lv3）が前提。鍛冶屋経由の昇格でも同じ制限に従う。 */
 export function smithKnightTargets(state: GameState, pid: PlayerId): string[] {
+  const p = state.players[pid];
+  const fortress = p ? improvements(p).politics >= 3 : false;
   return Object.keys(state.vertices).filter(vid => {
     const k = state.vertices[vid]?.knight;
-    return k?.playerId === pid && k.strength < 3;
+    if (k?.playerId !== pid || k.strength >= 3) return false;
+    return k.strength < 2 || fortress;
   });
 }
-/** engineer: 城壁を建てられる自分の都市頂点ID一覧（都市・非メトロポリス・城壁なし。盤面選択の候補）。 */
+/** engineer: 城壁を建てられる自分の都市頂点ID一覧（都市・城壁なし。メトロポリスも可=公式。盤面選択の候補）。 */
 export function engineerWallCities(state: GameState, pid: PlayerId): string[] {
   return Object.keys(state.vertices).filter(vid => {
     const b = state.vertices[vid]?.building;
-    return b?.playerId === pid && b.type === 'city' && !b.metropolis && !(b as { wall?: boolean }).wall;
+    return b?.playerId === pid && b.type === 'city' && !(b as { wall?: boolean }).wall;
   });
 }
-/** deserter: 相手の最強の騎士頂点。 */
-function strongestOpponentKnight(state: GameState, pid: PlayerId): { vid: string; strength: number } | null {
-  let best: { vid: string; strength: number } | null = null;
+/** deserter: 相手の最強の騎士頂点（活動状態も返す＝取り除いた騎士と同じ状態で配置するため）。 */
+function strongestOpponentKnight(state: GameState, pid: PlayerId): { vid: string; strength: number; active: boolean } | null {
+  let best: { vid: string; strength: number; active: boolean } | null = null;
   for (const [vid, v] of Object.entries(state.vertices)) {
     const k = v.knight;
     if (!k || k.playerId === pid) continue;
-    if (!best || k.strength > best.strength) best = { vid, strength: k.strength };
+    if (!best || k.strength > best.strength) best = { vid, strength: k.strength, active: !!k.active };
   }
   return best;
 }
@@ -882,24 +897,24 @@ function playCommercialHarbor(state: GameState, pid: PlayerId, choice?: Progress
 
 /** bishop: 盗賊を置ける陸タイル（海・現在地以外）。盤面選択の候補。 */
 export function bishopTileIds(state: GameState): TileId[] {
+  if (state.friendlyRobber) return getRobberMoveTargets(state);
   const current = Object.keys(state.tiles).find(t => state.tiles[t]!.hasRobber);
   return Object.keys(state.tiles).filter(t => state.tiles[t]!.type !== 'sea' && t !== current) as TileId[];
 }
 function playBishop(state: GameState, pid: PlayerId, rng: () => number, choice?: ProgressChoice): GameState {
-  const current = Object.keys(state.tiles).find(t => state.tiles[t]!.hasRobber);
   // 手動でタイルを選べる（choice.bishopTileId）。海・現在地でなければ採用。なければ自動最善。
+  const targets = bishopTileIds(state);
   let bestTid: string | null = null;
   const chosen = choice?.bishopTileId;
-  if (chosen && state.tiles[chosen] && state.tiles[chosen]!.type !== 'sea' && chosen !== current) {
+  if (chosen && targets.includes(chosen)) {
     bestTid = chosen;
   } else {
     let bestScore = -1;
-    for (const [tid, t] of Object.entries(state.tiles)) {
-      if (t.type === 'sea' || tid === current) continue;
+    for (const tid of targets) {
       const opps = new Set<PlayerId>();
       for (const vid of state.tileToVertices[tid] ?? []) {
         const o = state.vertices[vid]?.building?.playerId;
-        if (o && o !== pid) opps.add(o);
+        if (o && o !== pid && (!state.friendlyRobber || !isFriendlyRobberProtected(state, o))) opps.add(o);
       }
       const score = [...opps].reduce((s, o) => s + robbableCardCount(state, o), 0);
       if (score > bestScore) { bestScore = score; bestTid = tid; }
@@ -910,7 +925,8 @@ function playBishop(state: GameState, pid: PlayerId, rng: () => number, choice?:
   const victims = new Set<PlayerId>();
   for (const vid of s.tileToVertices[bestTid] ?? []) {
     const o = s.vertices[vid]?.building?.playerId;
-    if (o && o !== pid && robbableCardCount(s, o) > 0) victims.add(o);
+    if (o && o !== pid && robbableCardCount(s, o) > 0
+        && (!state.friendlyRobber || !isFriendlyRobberProtected(state, o))) victims.add(o);
   }
   for (const o of victims) s = stealResource(s, pid, o, rng);
   return s;
@@ -921,7 +937,7 @@ function playDeserter(state: GameState, pid: PlayerId, choice?: ProgressChoice):
   const chosen = choice?.deserterVertexId;
   const ck = chosen ? state.vertices[chosen]?.knight : null;
   const target = (chosen && ck && ck.playerId !== pid)
-    ? { vid: chosen, strength: ck.strength }
+    ? { vid: chosen, strength: ck.strength, active: !!ck.active }
     : strongestOpponentKnight(state, pid);
   if (!target) return state;
   let vertices = { ...state.vertices, [target.vid]: { ...state.vertices[target.vid]!, knight: null } };
@@ -930,7 +946,9 @@ function playDeserter(state: GameState, pid: PlayerId, choice?: ProgressChoice):
   const want = choice?.deserterPlaceVertexId;
   const place = (want && canPlaceKnightVertex(stAfter, pid, want)) ? want : knightPlacementVertex(stAfter, pid);
   if (place && knightCountOf(state, pid) < PIECE_LIMITS.knights) {
-    vertices = { ...vertices, [place]: { ...vertices[place]!, knight: { playerId: pid, strength: target.strength as 1 | 2 | 3, active: false } } };
+    // 公式(GP版 P.16「裏切り」): 取り除いた騎士と同じ強さで配置する。大騎士を取り除いた場合は
+    // 要塞（政治Lv3）が未開発でも大騎士を配置できる。取り除いた騎士が活動中なら活動中で配置。
+    vertices = { ...vertices, [place]: { ...vertices[place]!, knight: { playerId: pid, strength: target.strength as 1 | 2 | 3, active: target.active === true } } };
   }
   return { ...state, vertices };
 }
@@ -982,17 +1000,21 @@ function playDiplomat(state: GameState, pid: PlayerId, choice?: ProgressChoice):
 }
 
 function playSpy(state: GameState, pid: PlayerId, rng: () => number, choice?: ProgressChoice): GameState {
-  const opps = state.playerOrder.filter(o => o !== pid && (state.players[o]!.progressCards?.length ?? 0) > 0);
+  // 公式(GP版 P.16「諜報」): 勝利点カード(印刷機/憲法)は受け取れない。引いた時点で表向き公開される
+  // ので通常は手札に無いが、旧セーブ等で手札に居ても盗めないようにここでも除外する。
+  const stealable = (o: PlayerId): ProgressCard[] => (state.players[o]!.progressCards ?? []).filter(c => !isVpProgress(c.type));
+  const opps = state.playerOrder.filter(o => o !== pid && stealable(o).length > 0);
   if (opps.length === 0) return state;
   // 手動: 盗む相手と札を指名できる（公式: 相手の手札を見て1枚選ぶ）。未指定/不正なら自動（最多保持の相手から無作為）。
   const chosenTarget = choice?.spyTargetPlayerId;
   const target = (chosenTarget && opps.includes(chosenTarget))
     ? chosenTarget
-    : [...opps].sort((a, b) => (state.players[b]!.progressCards?.length ?? 0) - (state.players[a]!.progressCards?.length ?? 0))[0]!;
+    : [...opps].sort((a, b) => stealable(b).length - stealable(a).length)[0]!;
   const tc = state.players[target]!.progressCards ?? [];
-  const chosenIdx = choice?.spyCardId ? tc.findIndex(c => c.id === choice.spyCardId) : -1;
-  const idx = chosenIdx >= 0 ? chosenIdx : Math.floor(rng() * tc.length);
-  const stolen = tc[idx]!;
+  const pool = stealable(target);
+  const chosenCard = choice?.spyCardId ? pool.find(c => c.id === choice.spyCardId) : undefined;
+  const stolen = chosenCard ?? pool[Math.floor(rng() * pool.length)]!;
+  const idx = tc.findIndex(c => c.id === stolen.id);
   const me = state.players[pid]!;
   return {
     ...state,
@@ -1013,8 +1035,8 @@ export function canPlayProgress(state: GameState, pid: PlayerId, cardId: string)
   const opps = state.playerOrder.filter(o => o !== pid);
   const myVp = calcVP(state, pid);
   switch (card.type) {
-    case 'smith':    return Object.values(state.vertices).some(v => v.knight?.playerId === pid && v.knight.strength < 3);
-    case 'engineer': return wallCount(state, pid) < CK_MAX_WALLS && Object.values(state.vertices).some(v => v.building?.playerId === pid && v.building.type === 'city' && !v.building.metropolis && !(v.building as { wall?: boolean }).wall);
+    case 'smith':    return smithKnightTargets(state, pid).length > 0; // 要塞ゲート込み
+    case 'engineer': return wallCount(state, pid) < CK_MAX_WALLS && Object.values(state.vertices).some(v => v.building?.playerId === pid && v.building.type === 'city' && !(v.building as { wall?: boolean }).wall);
     case 'irrigation': return adjacentTerrainCount(state, pid, 'field') > 0;
     case 'mining':     return adjacentTerrainCount(state, pid, 'mountain') > 0;
     case 'resource_monopoly': return opps.some(o => oppResCount(state.players[o]!) > 0);
@@ -1038,8 +1060,7 @@ export function canPlayProgress(state: GameState, pid: PlayerId, cardId: string)
     case 'merchant_fleet': return RESOURCE_TYPES.some(r => p.hand[r] > 0) || COMMODITY_TYPES.some(c => commodities(p)[c] > 0);
     case 'bishop': { // 盗賊は初回の蛮族襲来まで凍結。移動可能な陸タイル（現在地以外）が必要。
       if ((state.barbarianAttacks ?? 0) < 1) return false;
-      const cur = Object.keys(state.tiles).find(t => state.tiles[t]!.hasRobber);
-      return Object.keys(state.tiles).some(t => state.tiles[t]!.type !== 'sea' && t !== cur);
+      return bishopTileIds(state).length > 0;
     }
     case 'deserter':  return knightCountOf(state, pid) < PIECE_LIMITS.knights && strongestOpponentKnight(state, pid) != null && knightPlacementVertex(state, pid) != null;
     case 'diplomat':  return removableOpponentRoad(state, pid) != null;
@@ -1121,8 +1142,8 @@ export function playProgress(state: GameState, pid: PlayerId, cardId: string, rn
       // 手動: 昇格する自分の騎士（最大2体・強度<3）を選べる（choice.smithVertexIds）。未指定/不正なら自動（最弱2体）。
       const valid = new Set(smithKnightTargets(state, pid));
       const picked = (choice?.smithVertexIds ?? []).filter(id => valid.has(id)).slice(0, 2);
-      const targets = picked.length > 0 ? picked : Object.keys(v2)
-        .filter(id => v2[id]!.knight?.playerId === pid && v2[id]!.knight!.strength < 3)
+      // 自動選択も要塞ゲート込みの候補（smithKnightTargets）から最弱2体を選ぶ。
+      const targets = picked.length > 0 ? picked : [...valid]
         .sort((a, b) => v2[a]!.knight!.strength - v2[b]!.knight!.strength).slice(0, 2);
       for (const id of targets) { const k = v2[id]!.knight!; v2[id] = { ...v2[id]!, knight: { ...k, strength: (k.strength + 1) as 1 | 2 | 3 } }; }
       vertices = v2; break;
@@ -1134,7 +1155,7 @@ export function playProgress(state: GameState, pid: PlayerId, cardId: string, rn
       // 手動: 城壁を建てる自分の都市を選べる（choice.engineerVertexId）。候補内なら採用。なければ自動（最初の対象）。
       const chosenCity = choice?.engineerVertexId;
       const id = (chosenCity && engineerWallCities(state, pid).includes(chosenCity)) ? chosenCity
-        : Object.keys(vertices).find(v => vertices[v]!.building?.playerId === pid && vertices[v]!.building?.type === 'city' && !vertices[v]!.building?.metropolis && !(vertices[v]!.building as { wall?: boolean }).wall);
+        : Object.keys(vertices).find(v => vertices[v]!.building?.playerId === pid && vertices[v]!.building?.type === 'city' && !(vertices[v]!.building as { wall?: boolean }).wall);
       if (id) vertices = { ...vertices, [id]: { ...vertices[id]!, building: { ...vertices[id]!.building!, wall: true } } };
       break;
     }
@@ -1238,8 +1259,9 @@ export function distributeCkProduction(state: GameState, diceTotal: number): Gam
     //   （手動選択UIを避けるため、最も少ない資源を自動選択。バンク在庫で頭打ち）。
     //   金タイル産出(GOLD選択)を受ける人は「産出あり」＝水道橋の対象外（金＋水道橋の二重取り防止）。
     if (resGained === 0 && (goldPicks[pid] ?? 0) === 0 && (p.improvements?.science ?? 0) >= 3) {
-      const r = [...RESOURCE_TYPES].sort((a, b) => (hand[a] - hand[b]) || (bank[b] - bank[a]))[0]!;
-      if (bank[r] > 0) { hand[r] += 1; bank[r] -= 1; resGained = 1; }
+      // 候補はバンク在庫>0の資源に限定（自動選択した1種が在庫切れでも他の資源をもらえる）。
+      const r = RESOURCE_TYPES.filter(x => bank[x] > 0).sort((a, b) => (hand[a] - hand[b]) || (bank[b] - bank[a]))[0];
+      if (r) { hand[r] += 1; bank[r] -= 1; resGained = 1; }
     }
     if (resGained > 0 || (cGain && COMMODITY_TYPES.some(c => (cGain[c] ?? 0) > 0))) {
       players[pid] = { ...p, hand, commodities: newComm };
@@ -1255,41 +1277,20 @@ export interface CkProduction {
 
 /**
  * 騎士と商人のセットアップ後半: 2個目の配置は「都市」。
- * 直前に置いた開拓地を都市へ昇格し、都市の初期産出（隣接地形ごとに 資源1+商品1 / 資源2）を配る。
- * 純関数。バンク/商品バンク在庫で頭打ち。
+ * 直前に置いた開拓地を都市へ昇格するだけ。初期資源は呼び出し側が setupGainFor で
+ * 「隣接ヘクスごとに資源1枚」を配る（公式ルール: 初期都市でも都市産出2枚や商品は配らない）。
+ * 純関数。
  */
 export function ckSetupSecondCity(state: GameState, pid: PlayerId, vid: VertexId): GameState {
   const v = state.vertices[vid]!;
   const p = state.players[pid]!;
-  const hand = { ...p.hand };
-  const newComm = { ...commodities(p) };
-  const bank = { ...state.bank };
-  const commodityBank = { ...(state.commodityBank ?? COMMODITY_BANK_INITIAL) };
-  const seen = new Set<string>();
-  for (const tid of v.adjacentTileIds) {
-    if (seen.has(tid)) continue; seen.add(tid);
-    const t = state.tiles[tid];
-    if (!t || t.hasRobber) continue;
-    const r = TILE_RESOURCE_MAP[t.type];
-    if (r == null) continue; // 砂漠/海/金は産出なし
-    const c = TILE_COMMODITY_MAP[t.type];
-    if (c) { // 都市(森/牧草/山): 資源1+商品1
-      if (bank[r] > 0) { hand[r] += 1; bank[r] -= 1; }
-      if (commodityBank[c] > 0) { newComm[c] += 1; commodityBank[c] -= 1; }
-    } else {  // 都市(丘/畑): 資源2
-      const give = Math.min(2, bank[r]);
-      hand[r] += give; bank[r] -= give;
-    }
-  }
   return {
     ...state,
-    bank,
-    commodityBank,
     vertices: { ...state.vertices, [vid]: { ...v, building: { type: 'city', playerId: pid } } },
     players: {
       ...state.players,
       // 開拓地→都市の振替（開拓地コマを1つ戻し、都市コマを1つ使う）。
-      [pid]: { ...p, hand, commodities: newComm, remainingSettlements: p.remainingSettlements + 1, remainingCities: p.remainingCities - 1 },
+      [pid]: { ...p, remainingSettlements: p.remainingSettlements + 1, remainingCities: p.remainingCities - 1 },
     },
   };
 }

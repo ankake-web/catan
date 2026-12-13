@@ -10,6 +10,7 @@ import { LanClient, warmUpLanServer, lanHealthUrl } from './lanClient';
 import type { ServerMessage, LobbyPlayer, LanOrderMode } from './protocol';
 import type { ScenarioId } from '../engine/scenarios';
 import { buildScenarioSelect } from '../renderer/scenarioSelect';
+import { buildReliefSettings } from '../renderer/reliefSettings';
 import type { GameState, PlayerId, PlayerColor, AiDifficulty } from '../types';
 import { attachNameField, savePlayerName } from './nameField';
 import { saveResume, clearResume, loadResume, saveSnapshot, loadSnapshot, decodeResumeCode } from './resume';
@@ -18,6 +19,8 @@ import type { ResumeInfo } from './resume';
 // 盤面/パネル/スコアボードと同じ正準パレットに合わせる（ロビーのドット色を統一）。
 const COLOR_HEX: Record<PlayerColor, string> = {
   red: '#e03030', blue: '#3060e0', purple: '#a855f7', orange: '#f0a020',
+  // 5〜6人用拡張の追加2色（公式は緑・茶）。
+  green: '#2fa84a', brown: '#8a5a2b',
 };
 
 export interface LanLobbyCallbacks {
@@ -37,6 +40,7 @@ interface LobbyView {
   cpuDifficulty: AiDifficulty;
   orderMode: LanOrderMode;
   scenario: ScenarioId;
+  relief: import('../types').ReliefOptions;
   error: string;
 }
 
@@ -46,7 +50,7 @@ export function renderLanLobby(container: HTMLElement, cb: LanLobbyCallbacks, re
   let client: LanClient | null = null;
   const view: LobbyView = {
     code: '', you: null, isHost: false, players: [], hostUrls: [], canStart: false,
-    cpuCount: 0, maxCpu: 3, cpuDifficulty: 'strong', orderMode: 'random', scenario: 'classic', error: '',
+    cpuCount: 0, maxCpu: 3, cpuDifficulty: 'strong', orderMode: 'random', scenario: 'classic', relief: {}, error: '',
   };
   let stage: 'idle' | 'connecting' | 'lobby' | 'resuming' = 'idle';
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -75,6 +79,7 @@ export function renderLanLobby(container: HTMLElement, cb: LanLobbyCallbacks, re
         view.cpuCount = msg.cpuCount; view.maxCpu = msg.maxCpu;
         view.cpuDifficulty = msg.cpuDifficulty; view.orderMode = msg.orderMode;
         view.scenario = msg.scenario;
+        view.relief = msg.relief ?? {};
         if (stage === 'lobby' || stage === 'resuming') { stage = 'lobby'; render(); }
         break;
       case 'started':
@@ -475,6 +480,7 @@ export function renderLanLobby(container: HTMLElement, cb: LanLobbyCallbacks, re
       onChange: v => client?.send({ t: 'setConfig', scenario: v }),
     }));
     root.appendChild(scenRow);
+    root.appendChild(buildReliefSettings(view.relief, !view.isHost, relief => client?.send({ t: 'setConfig', relief })).element);
     root.appendChild(segRow('CPU 強さ', DIFF_OPTS, view.cpuDifficulty, v => client?.send({ t: 'setConfig', cpuDifficulty: v })));
     root.appendChild(segRow('手番順', ORDER_OPTS, view.orderMode, v => client?.send({ t: 'setConfig', orderMode: v })));
 

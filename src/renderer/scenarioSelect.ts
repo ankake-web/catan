@@ -103,7 +103,8 @@ export function buildScenarioSelect(opts: ScenarioSelectOptions): HTMLElement {
   const scenarios = listVisibleScenarios();
   const wrap = document.createElement('div');
   wrap.className = 'scenario-picker' + (opts.disabled ? ' disabled' : '');
-  wrap.dataset.scenario = opts.current;
+  const current = scenarios.some(s => s.id === opts.current) ? opts.current : 'classic';
+  wrap.dataset.scenario = current;
 
   const desc = document.createElement('div');
   desc.className = 'scenario-pdesc';
@@ -133,7 +134,7 @@ export function buildScenarioSelect(opts: ScenarioSelectOptions): HTMLElement {
     for (const s of inCat) {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'scenario-card' + (s.id === opts.current ? ' selected' : '');
+      card.className = 'scenario-card' + (s.id === current ? ' selected' : '');
       card.title = s.description;
       const players = s.recommendedPlayers ?? DEFAULT_RECOMMENDED_PLAYERS;
       card.setAttribute('aria-label', `${s.name}（${s.victoryTarget}点・おすすめ${players}）`);
@@ -164,7 +165,7 @@ export function buildScenarioSelect(opts: ScenarioSelectOptions): HTMLElement {
     wrap.appendChild(grid);
   }
 
-  setDesc(opts.current);
+  setDesc(current);
   wrap.appendChild(desc);
   return wrap;
 }

@@ -136,7 +136,7 @@ describe('シナリオ登録と初期状態', () => {
     expect(sc.category).toBe('traders_barbarians');
     expect(sc.victoryTarget).toBe(10); // 本体準拠（CN3089: 勝利条件の変更なし）
     expect(sc.rules?.eventCards).toBe(true);
-    expect(listVisibleScenarios().map(s => s.id)).toContain('tb_event_cards');
+    expect(listVisibleScenarios().map(s => s.id)).not.toContain('tb_event_cards');
     expect(getScenarioRules('tb_event_cards').length).toBeGreaterThan(0);
   });
   it('createInitialGameState がイベントデッキ(37枚)を配線し、赤黄ダイス経路を置換する', () => {

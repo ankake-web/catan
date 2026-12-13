@@ -72,13 +72,33 @@ export function getHexRegion(qLim: number, rLim: number, sumLim: number): AxialC
 }
 
 /**
+ * 5〜6人用拡張の30タイル座標を返す（公式の30ヘックス盤）。
+ * 条件: -3<=q<=3 かつ -3<=r<=2 かつ -3<=q+r<=2。
+ * q列ごとの枚数は 3,4,5,6,5,4,3 となり、説明書の「★から縦に6枚 → 左5/右5 → 左4/右4 → 左3/右3」に一致する。
+ */
+export function getExt56TileCoords(): AxialCoord[] {
+  const coords: AxialCoord[] = [];
+  for (let q = -3; q <= 3; q++) {
+    for (let r = -3; r <= 2; r++) {
+      const s = q + r;
+      if (s >= -3 && s <= 2) coords.push({ q, r });
+    }
+  }
+  return coords;
+}
+
+/**
  * 指定座標のタイルに隣接する有効なタイル座標一覧を返す。
  * ボード外（条件外）の座標は除外される。
+ *
+ * within を渡すと「その座標集合に属するか」で判定する（基本盤の |q|,|r|<=2 に収まらない
+ * 5〜6人用拡張の30ヘックス盤や航海者の大きい盤では必ず渡すこと。省略すると外周が切り捨てられ、
+ * 赤数字(6/8)の隣接判定などが盤の端で誤る）。
  */
-export function getTileNeighbors(coord: AxialCoord): AxialCoord[] {
-  return HEX_DIRECTIONS
-    .map(d => ({ q: coord.q + d.q, r: coord.r + d.r }))
-    .filter(c => Math.abs(c.q) <= 2 && Math.abs(c.r) <= 2 && Math.abs(c.q + c.r) <= 2);
+export function getTileNeighbors(coord: AxialCoord, within?: ReadonlySet<string>): AxialCoord[] {
+  const cand = HEX_DIRECTIONS.map(d => ({ q: coord.q + d.q, r: coord.r + d.r }));
+  if (within) return cand.filter(c => within.has(`${c.q},${c.r}`));
+  return cand.filter(c => Math.abs(c.q) <= 2 && Math.abs(c.r) <= 2 && Math.abs(c.q + c.r) <= 2);
 }
 
 /** タイルが有効なボード範囲内かどうか */

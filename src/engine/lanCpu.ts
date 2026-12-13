@@ -124,6 +124,17 @@ export function nextCpuAction(state: GameState, rng: () => number = Math.random)
     return null; // 人間の選択待ち
   }
 
+  // ---- 5〜6人用拡張: 特別建設フェイズ（行動者は手番プレイヤーではなく待ち行列の先頭）----
+  if (state.phase === 'MAIN' && state.turnPhase === 'SPECIAL_BUILD') {
+    const head = state.sbpQueue?.[0];
+    if (head && isCpu(state, head)) {
+      const action = chooseAction(state, head, { skipPlayerTrade: true, rng });
+      // 何も選べなくても必ず進める（ここで null を返すと対局が止まる）。
+      return { pid: head, action: action ?? { type: 'PASS_SPECIAL_BUILD', playerId: head } };
+    }
+    return null; // 人間の建設待ち
+  }
+
   // ---- 手番が CPU なら通常の一手（初期配置 / ダイス / 盗賊 / 建設等）----
   const cur = state.playerOrder[state.currentPlayerIndex];
   if (cur && isCpu(state, cur)) {
@@ -153,6 +164,8 @@ export function cpuFallbackAction(state: GameState, pid: PlayerId): Action {
   }
   // ペンディング交易: 取り消し（CPU起案時のみ実質有効）。
   if (state.pendingTrade) return { type: 'CANCEL_TRADE' };
+  // 5〜6人用拡張の特別建設フェイズ: 何も選べなければ自分の建設機会を終える（END_TURN は不可）。
+  if (state.turnPhase === 'SPECIAL_BUILD') return { type: 'PASS_SPECIAL_BUILD', playerId: pid };
   if (state.turnPhase === 'PRE_ROLL') return { type: 'ROLL_DICE' };
   if (state.turnPhase === 'ROBBER') {
     const robberTile = Object.values(state.tiles).find(t => t.hasRobber)?.id;

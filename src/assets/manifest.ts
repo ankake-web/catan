@@ -125,12 +125,26 @@ import bgVictory from './bg-victory.jpg';
 import bgBarbarian from './bg-barbarian.jpg';
 import frameDecorative from './frame-decorative.png';
 
-export type ColorKey = 'red' | 'blue' | 'purple' | 'orange';
+export type ColorKey = 'red' | 'blue' | 'purple' | 'orange' | 'green' | 'brown';
 
-const HOUSE: Record<ColorKey, string> = { red: houseRed, blue: houseBlue, purple: housePurple, orange: houseOrange };
-const CITY: Record<ColorKey, string> = { red: cityRed, blue: cityBlue, purple: cityPurple, orange: cityOrange };
-const METROPOLIS: Record<ColorKey, string> = { red: metropolisRed, blue: metropolisBlue, purple: metropolisPurple, orange: metropolisOrange };
-const SHIP: Record<ColorKey, string> = { red: shipRed, blue: shipBlue, purple: shipPurple, orange: shipOrange };
+// 5〜6人用拡張の追加2色（緑・茶）には専用のコマ画像が無いため、既存画像を土台にして
+// 描画時に色相回転フィルタ（PIECE_TINT）で着色する。ここでは土台画像を割り当てる:
+//   緑 = 赤コマを +115° 回転 / 茶 = 橙コマを暗く低彩度に。
+// 呼び出し側は pieceTint(color) が null 以外を返したら CSS/SVG filter を掛けること。
+const HOUSE: Record<ColorKey, string> = { red: houseRed, blue: houseBlue, purple: housePurple, orange: houseOrange, green: houseRed, brown: houseOrange };
+const CITY: Record<ColorKey, string> = { red: cityRed, blue: cityBlue, purple: cityPurple, orange: cityOrange, green: cityRed, brown: cityOrange };
+const METROPOLIS: Record<ColorKey, string> = { red: metropolisRed, blue: metropolisBlue, purple: metropolisPurple, orange: metropolisOrange, green: metropolisRed, brown: metropolisOrange };
+const SHIP: Record<ColorKey, string> = { red: shipRed, blue: shipBlue, purple: shipPurple, orange: shipOrange, green: shipRed, brown: shipOrange };
+
+/**
+ * 追加2色のコマ画像に掛ける CSS filter 値（専用アートが無いぶんを色変換で補う）。
+ * 基本4色は null（フィルタ不要）。SVG の filter 属性ではなく CSS filter プロパティに入れる。
+ */
+export function pieceTint(color: ColorKey): string | null {
+  if (color === 'green') return 'hue-rotate(115deg) saturate(1.15)';
+  if (color === 'brown') return 'hue-rotate(-18deg) saturate(0.72) brightness(0.62)';
+  return null;
+}
 
 /**
  * 素材一覧。未作成は null（呼び出し側で placeholder にフォールバック）。
